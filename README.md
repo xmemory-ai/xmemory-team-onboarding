@@ -1,6 +1,6 @@
 <p><img src="logo/xmemory.svg" alt="xmemory" width="72"></p>
 
-# xmemory coding agent setup
+# xmemory team onboarding
 
 Analyze a team's repositories, decide with the team what its memory should keep, then create and seed that memory in xmemory. Two agent skills do the work, in Claude Code, Codex, Cursor or OpenCode, from this checkout.
 

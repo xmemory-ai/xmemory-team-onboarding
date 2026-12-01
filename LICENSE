@@ -1,0 +1,31 @@
+xmemory — coding agent setup
+Copyright (c) xmemory Inc. All rights reserved.
+
+This repository (the "Setup") — the agent skills, their scripts and assets, and
+the accompanying documentation — is proprietary to xmemory Inc.
+
+GRANT. xmemory Inc. grants a limited, non-exclusive, royalty-free permission to:
+  (a) reproduce and redistribute the Setup solely to list, host, and distribute
+      it through agent-skill registries and installers (e.g. the `skills` CLI /
+      skills.sh, and the Claude Code, Codex, Cursor, and OpenCode skill
+      directories and equivalent channels); and
+  (b) install and use the Setup for the sole purpose of onboarding a team's
+      repositories into the xmemory service.
+
+RESERVATION. All other rights are reserved. Except as expressly permitted above,
+the Setup may not be copied, modified, distributed, sublicensed, or used to
+create derivative works without xmemory Inc.'s prior written permission. The
+"xmemory" name and logo are trademarks of xmemory Inc.
+
+SERVICE TERMS. Use of the xmemory service is governed by the Terms & Conditions
+at https://xmemory.ai/terms-and-conditions.html and the Privacy Policy at
+https://xmemory.ai/privacy-policy.html.
+
+NO WARRANTY. The Setup is provided "AS IS", without warranty of any kind, and to
+the extent permitted by law xmemory Inc. disclaims all warranties and liability
+arising from its use.
+
+THIRD PARTY. The files in `.skills/xmemory-analyze-repos/nodelinkviz/` are
+nodelinkviz v0.2.0 (https://github.com/dimacurrentai/nodelinkviz), Copyright (c)
+2026 Dmitry "Dima" Korolev, and are licensed under the MIT License. That
+license, not this one, covers those files.

@@ -1,0 +1,1091 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:repository-knowledge:discovery-report:2",
+  "title": "Repository evolution discovery report",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "analysis_status": {
+      "enum": [
+        "partial",
+        "complete"
+      ]
+    },
+    "run": {
+      "$ref": "#/$defs/run"
+    },
+    "repositories": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/repository"
+      },
+      "minItems": 1
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidence"
+      }
+    },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/transition"
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/decision"
+      }
+    },
+    "memories": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/memory"
+      }
+    },
+    "interview": {
+      "$ref": "#/$defs/interview"
+    },
+    "coverage_notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/document"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "analysis_status",
+    "run",
+    "repositories",
+    "evidence",
+    "transitions",
+    "decisions",
+    "memories",
+    "interview",
+    "coverage_notes",
+    "documents"
+  ],
+  "$defs": {
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "team": {
+          "type": "string",
+          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$"
+        },
+        "team_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scratch_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "invocation_prefix": {
+          "enum": [
+            "slash",
+            "dollar"
+          ]
+        },
+        "generated_at": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "run_path",
+        "scratch_path",
+        "invocation_prefix",
+        "generated_at"
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "code",
+            "commit",
+            "pull-request",
+            "review",
+            "documentation",
+            "configured",
+            "observed-check",
+            "analysis"
+          ]
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "repository_id",
+        "kind",
+        "location",
+        "revision",
+        "summary"
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "date": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_files": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection_reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "analyzed",
+            "unavailable"
+          ]
+        },
+        "architecture_summary": {
+          "type": "string"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "date",
+        "commit_index",
+        "source_files",
+        "source_bytes",
+        "selection_reason",
+        "status",
+        "architecture_summary",
+        "changes",
+        "evidence_ids"
+      ]
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "before_snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "after_snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "repository_id",
+        "before_snapshot_id",
+        "after_snapshot_id",
+        "changes",
+        "evidence_ids"
+      ]
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "before": {
+          "type": "string",
+          "minLength": 1
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "enum": [
+            "proposed",
+            "implemented",
+            "superseded",
+            "disputed",
+            "unknown"
+          ]
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "snapshot_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "future_change_rule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "exceptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "repository_id",
+        "title",
+        "before",
+        "after",
+        "rationale",
+        "alternatives",
+        "status",
+        "confidence",
+        "evidence_ids",
+        "snapshot_ids",
+        "future_change_rule",
+        "exceptions"
+      ]
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "category_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "change_triggers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "decision_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "status": {
+          "enum": [
+            "proposed",
+            "confirmed",
+            "disputed",
+            "superseded"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "repository_id",
+        "category_id",
+        "title",
+        "statement",
+        "scope",
+        "rationale",
+        "change_triggers",
+        "evidence_ids",
+        "decision_ids",
+        "confidence",
+        "status"
+      ]
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": "string"
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "row": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "detail",
+        "column",
+        "row"
+      ]
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "source",
+        "target",
+        "label",
+        "evidence_ids"
+      ]
+    },
+    "architecture": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/edge"
+          }
+        }
+      },
+      "required": [
+        "title",
+        "caption",
+        "nodes",
+        "edges"
+      ]
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code_lines": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code_label": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "activity": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "commits": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "label",
+              "commits"
+            ]
+          }
+        },
+        "activity_caption": {
+          "type": "string"
+        },
+        "milestones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "code_lines",
+        "code_label",
+        "method",
+        "activity",
+        "activity_caption",
+        "milestones"
+      ]
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "reachable_commits_total": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first_parent_commits": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commits_in_window": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pull_requests": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sampling_method": {
+          "type": "string"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "reachable_commits_total",
+        "first_parent_commits",
+        "commits_in_window",
+        "pull_requests",
+        "sampling_method",
+        "limitations"
+      ]
+    },
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "history": {
+          "$ref": "#/$defs/history"
+        },
+        "stats": {
+          "$ref": "#/$defs/stats"
+        },
+        "architecture": {
+          "$ref": "#/$defs/architecture"
+        },
+        "snapshots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/snapshot"
+          }
+        },
+        "workflow": {
+          "$ref": "#/$defs/workflow"
+        }
+      },
+      "required": [
+        "id",
+        "repository",
+        "url",
+        "revision",
+        "branch",
+        "role",
+        "history",
+        "stats",
+        "architecture",
+        "snapshots"
+      ]
+    },
+    "question": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "fact-check",
+            "memory-category"
+          ]
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "belief": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "control": {
+          "enum": [
+            "textarea",
+            "select",
+            "multiselect"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "answered",
+            "follow-up"
+          ]
+        },
+        "speaker": {
+          "type": "string"
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "context": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "string"
+        },
+        "category_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "proposal": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "memory_preview": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "memory_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "memory_decision": {
+          "enum": [
+            "pending",
+            "agree",
+            "disagree",
+            "defer"
+          ]
+        },
+        "comment": {
+          "type": "string"
+        },
+        "confirmation": {
+          "enum": [
+            "confirmed",
+            "disputed",
+            "uncertain",
+            "edited"
+          ]
+        },
+        "confirmed_belief": {
+          "type": "string"
+        },
+        "future_task": {
+          "type": "string"
+        },
+        "essential_answer": {
+          "type": "string"
+        },
+        "update_trigger": {
+          "type": "string"
+        },
+        "memory_decisions": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "keep",
+              "skip",
+              "unsure"
+            ]
+          },
+          "propertyNames": {
+            "type": "string"
+          }
+        },
+        "additions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "prompt",
+        "belief",
+        "required",
+        "control",
+        "options",
+        "answer",
+        "status",
+        "speaker",
+        "evidence_ids",
+        "context"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "memory-category"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "category_id",
+              "proposal",
+              "scope",
+              "memory_preview",
+              "memory_ids",
+              "memory_decision",
+              "comment"
+            ],
+            "properties": {
+              "memory_preview": {
+                "minItems": 1
+              },
+              "memory_ids": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "interview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "participants": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "overview": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "headline": {
+              "type": "string"
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "headline",
+            "points"
+          ]
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/question"
+          }
+        },
+        "transcript": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "participants",
+        "date",
+        "updated_at",
+        "overview",
+        "questions",
+        "transcript"
+      ]
+    },
+    "document": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filename": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+\\.(md|json)$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "enum": [
+            "markdown",
+            "json"
+          ]
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "filename",
+        "title",
+        "format",
+        "content"
+      ]
+    },
+    "workflow_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "type": "string",
+          "enum": [
+            "configured",
+            "documented",
+            "observed",
+            "unknown"
+          ]
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "basis",
+        "statement",
+        "evidence_ids"
+      ]
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How a change lands in this repository: review and merge gates, checks and verification, release and rollout. Each item says whether it is configured enforcement, documented intent, observed sampled practice, or unknown; nothing here is interview-confirmed.",
+      "properties": {
+        "review": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/workflow_item"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/workflow_item"
+          }
+        },
+        "release": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/workflow_item"
+          }
+        }
+      },
+      "required": [
+        "review",
+        "checks",
+        "release"
+      ]
+    }
+  }
+}

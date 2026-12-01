@@ -15,6 +15,7 @@ in the same directory, then a rename over the old name.
   research -- CMD ...  run a command, stopping it shortly after its run is reset
   progress REPO STEP   report a step of a repository's analysis
   finish REPO          mark a repository analyzed or failed
+  prepare STEP         report a step of preparing the interview
   note TEXT            add a line to the page's activity feed
   report               render the run's discovery.json; the page can then show the interview
   teams                list the teams this workspace has started
@@ -70,6 +71,17 @@ STEPS = (
     ('record', 'Write into discovery.json'),
 )
 STEP_NAMES = tuple(name for name, _ in STEPS)
+# The steps of preparing the interview after Next, which the page shows while the maintainer waits. The server reports
+# `render` itself whenever the agent runs `report`.
+PREPARE_STEPS = (
+    ('read', 'Read every repository\'s analysis'),
+    ('themes', 'Find the themes across repositories'),
+    ('memories', 'Propose the memories'),
+    ('questions', 'Write the interview questions'),
+    ('write', 'Write discovery.json and the briefing'),
+    ('render', 'Check and render the interview'),
+)
+PREPARE_NAMES = tuple(name for name, _ in PREPARE_STEPS)
 STEP_STATUSES = ('running', 'done', 'skipped', 'failed')
 MAX_EVENTS = 200
 # An agent that has not called in for this long is gone; its team waits for another one.
@@ -649,7 +661,8 @@ class Session:
         agents = self.hub.agents(self.paths.slug) if self.hub is not None else {}
         gate = {**access(self.state['tools']), 'checking': bool(self.hub is not None and self.hub.checking),
                 'checked_at': (self.state['tools'] or {}).get('checked_at')}
-        return {**self.state, 'steps': [{'name': n, 'label': l} for n, l in STEPS], 'agent_working': self.held(),
+        return {**self.state, 'steps': [{'name': n, 'label': l} for n, l in STEPS],
+                'prepare_steps': [{'name': n, 'label': l} for n, l in PREPARE_STEPS], 'agent_working': self.held(),
                 'has_work': self.has_work(), 'agents': agents,
                 'access': gate,
                 'server': {'port': self.port, 'pid': os.getpid(), 'code': CODE_VERSION}, 'next_ready': self.next_ready()}
@@ -778,6 +791,7 @@ class Session:
             if task['type'] in ('finalize', 'step2', 'finish'):
                 state['in_flight'] = task.copy()
             if task['type'] == 'finalize':
+                state['preparing'] = {'started_at': now(), 'steps': {}}
                 self.event('The agent is preparing the interview')
         elif access(state['tools'])['ok']:
             # No analysis is handed out while neither gh nor ssh is signed in; the page says so and checks again.
@@ -862,6 +876,33 @@ class Session:
             self.state['agent'].update(state='working', last_seen=now(), task=None)
             self.save()
 
+    def prepare(self, step, status, message, run_id=None):
+        """A step of preparing the interview, for the page to show while the maintainer waits."""
+        if step not in PREPARE_NAMES:
+            raise Conflict(f'unknown step {step!r}; use one of {", ".join(PREPARE_NAMES)}')
+        if status not in STEP_STATUSES:
+            raise Conflict(f'unknown status {status!r}')
+        with self.cond:
+            self.check_run(run_id)
+            self.mark_prepared(step, status, message)
+            self.state['agent'].update(state='working', last_seen=now())
+            self.save()
+
+    def mark_prepared(self, step, status, message):
+        """Callers hold the condition and save."""
+        preparing = self.state.setdefault('preparing', {'started_at': now(), 'steps': {}})
+        previous = preparing['steps'].get(step) or {}
+        preparing['steps'][step] = {'status': status, 'message': message, 'updated_at': now(),
+                                    'attempts': previous.get('attempts', 0) + (step == 'render' and status == 'running')}
+        preparing['current'] = step
+        outcome = {'done': 'Complete', 'skipped': 'Skipped', 'failed': 'Failed', 'running': 'In progress'}[status]
+        self.event(f'Interview · {dict(PREPARE_STEPS)[step]}: {outcome}' + (f' · {message}' if message else ''))
+
+    def heartbeat(self):
+        """A checkpoint shows the agent is alive; the page says when it last heard from it. Callers hold the condition."""
+        self.state['agent']['last_seen'] = now()
+        self.save()
+
     def note(self, message, run_id=None):
         with self.cond:
             self.check_run(run_id)
@@ -892,10 +933,12 @@ class Session:
     def publish_report(self, run_id=None):
         with self.cond:
             self.check_run(run_id)
+            self.mark_prepared('render', 'running', '')
             try:
                 page = self.render('static')
             except Conflict as error:
                 self.state['report'].update(error=str(error))
+                self.mark_prepared('render', 'failed', 'the agent is fixing what the check found')
                 self.save()
                 raise
             target = self.discovery().parent / 'report.html'
@@ -910,6 +953,7 @@ class Session:
             if (self.state.get('in_flight') or {}).get('type') == 'finalize':
                 self.state.pop('in_flight', None)
             self.state['report'] = {'ready': True, 'rendered_at': now(), 'error': None}
+            self.mark_prepared('render', 'done', '')
             if self.state['phase'] != 'finished':
                 self.state['phase'] = 'report'
             self.event('The interview is ready')
@@ -1197,6 +1241,8 @@ def session_page(port, token, team, team_name):
 <section id="repositories"><h2>Repositories</h2><div id="repository-list"></div></section>
 <section id="activity"><h2>Activity</h2><ol id="events" class="events"></ol></section>
 <section id="next"><h2>Next</h2><p id="next-state"></p>
+<div id="preparing" class="preparing" hidden role="status"><p class="wait"><span class="spinner" aria-hidden="true"></span><strong>Please wait.</strong> <span id="preparing-clock"></span></p>
+<ul id="preparing-steps" class="steps"></ul><p id="preparing-heard" class="meta"></p><p id="preparing-problem" class="meta"></p></div>
 <div class="actions"><button id="next-button" type="button">Next: prepare the interview</button><a id="report-link" href="{base}/report" hidden>Open the interview</a></div>
 <details><summary>Start from scratch</summary><p>This team's current session is kept under <code>tmp/</code>; the new one starts with no repositories and a new run. Other teams are not affected.</p>
 <div class="actions"><button id="reset" type="button" class="secondary">Start from scratch</button></div></details></section>
@@ -1221,6 +1267,11 @@ SESSION_STYLE = """
 .events li { border-top:1px solid var(--line); padding:6px 0; }
 .tools li { margin:4px 0; }
 button:disabled { background:#2c3b4d; color:#788ca4; cursor:not-allowed; }
+.preparing { border:1px solid var(--line); border-radius:8px; padding:12px 16px; margin:0 0 14px; }
+.preparing .wait { margin:0 0 6px; display:flex; gap:10px; align-items:center; }
+.spinner { width:16px; height:16px; border-radius:50%; border:2px solid var(--line); border-top-color:var(--accent); animation:spin .9s linear infinite; flex:none; }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration:3s; } }
 a.button { display:inline-block; background:var(--accent); color:#0c1520; font-weight:600; border-radius:7px; padding:10px 16px; text-decoration:none; }
 a.button:hover { background:#82b732; }
 .note.ok { border-color:#66bf45; background:#17222f; } .note.lost { border-color:#f97316; background:#17222f; }
@@ -1411,6 +1462,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise Conflict('checkpoint needs the task run_id')
                 with session.cond:
                     session.check_run(body['run_id'])
+                    session.heartbeat()
                     return self.reply(200, {'type': 'continue', 'run_id': body['run_id']})
             if route == '/api/progress':
                 session.progress(str(body.get('repository')), str(body.get('step')), str(body.get('status', 'running')),
@@ -1421,6 +1473,10 @@ class Handler(BaseHTTPRequestHandler):
                 if outcome not in ('analyzed', 'failed'):
                     raise Conflict('outcome must be analyzed or failed')
                 session.finish(str(body.get('repository')), outcome, body.get('revision'), str(body.get('message') or ''), body.get('run_id'))
+                return self.reply(200, {'ok': True})
+            if route == '/api/prepare':
+                session.prepare(str(body.get('step')), str(body.get('status', 'running')), str(body.get('message') or ''),
+                                body.get('run_id'))
                 return self.reply(200, {'ok': True})
             if route == '/api/note':
                 session.note(str(body.get('message') or ''), body.get('run_id'))
@@ -1785,6 +1841,10 @@ def main():
     finish.add_argument('--outcome', choices=('analyzed', 'failed'), default='analyzed')
     finish.add_argument('--revision')
     finish.add_argument('--message', default='')
+    prepare = commands.add_parser('prepare', help='Report a step of preparing the interview.')
+    prepare.add_argument('step', choices=PREPARE_NAMES)
+    prepare.add_argument('--status', choices=STEP_STATUSES, default='running')
+    prepare.add_argument('--message', default='')
     note = commands.add_parser('note', help="Add a line to the page's activity feed.")
     note.add_argument('message')
     commands.add_parser('report', help="Render the run's discovery.json and show the interview on the page.")
@@ -1857,6 +1917,9 @@ def main():
     elif args.command == 'finish':
         call(info, '/api/finish', {'team': team, 'repository': args.repository, 'outcome': args.outcome, 'revision': args.revision,
                                    'message': args.message, 'run_id': args.run_id})
+    elif args.command == 'prepare':
+        call(info, '/api/prepare', {'team': team, 'step': args.step, 'status': args.status, 'message': args.message,
+                                    'run_id': args.run_id})
     elif args.command == 'note':
         call(info, '/api/note', {'team': team, 'message': args.message, 'run_id': args.run_id})
     elif args.command == 'report':

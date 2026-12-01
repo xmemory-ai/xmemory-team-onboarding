@@ -321,8 +321,19 @@ class SessionTest(unittest.TestCase):
 
         page.send({'type': 'next'})
         self.assertEqual(json.loads(self.run_session('wait', '--timeout', '5'))['type'], 'finalize')
+        # While the maintainer waits, the page shows each step of preparing the interview.
+        self.run_session('prepare', 'themes', '--message', 'Two themes so far')
+        state = page.state_where(lambda s: 'themes' in (s.get('preparing') or {}).get('steps', {}))
+        self.assertEqual(state['preparing']['steps']['themes']['message'], 'Two themes so far')
+        self.assertIn('render', [step['name'] for step in state['prepare_steps']])
         run = Path(self.workspace) / started['run_path']
         run.mkdir(parents=True)
+        (run / 'discovery.json').write_text('{}')
+        broken = subprocess.run([sys.executable, SCRIPT, '--workspace', self.workspace, '--team', self.TEAM, 'report'],
+                                capture_output=True, text=True)
+        self.assertNotEqual(broken.returncode, 0)
+        state = page.state_where(lambda s: (s['preparing']['steps'].get('render') or {}).get('status') == 'failed')
+        self.assertEqual(state['phase'], 'finalizing')
         (run / 'discovery.json').write_text(json.dumps(fixture()))
         report = json.loads(self.run_session('report'))
         self.assertEqual(report['report'], started['run_path'] + '/report.html')
@@ -330,6 +341,7 @@ class SessionTest(unittest.TestCase):
         self.assertIn('"mode": "static"', saved)
         self.assertNotIn(token, saved)
         state = page.state_where(lambda s: s['phase'] == 'report')
+        self.assertEqual((state['preparing']['steps']['render']['status'], state['preparing']['steps']['render']['attempts']), ('done', 2))
         with urllib.request.urlopen(f'http://127.0.0.1:{port}/t/{self.TEAM}/report') as response:
             served = response.read().decode()
         self.assertIn('id="live-session"', served)

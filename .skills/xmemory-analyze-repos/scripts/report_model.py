@@ -10,12 +10,28 @@ def unique(records, kind):
     return set(ids)
 
 
+def fill_memory_previews(document):
+    """A memory-category question previews exactly its memories' statements, in order, so the preview is derived from
+    memory_ids rather than written twice: whatever the input says is replaced. Unknown ids are left for the checks below."""
+    if not isinstance(document, dict) or not isinstance(document.get('memories'), list):
+        return
+    statements = {m.get('id'): m.get('statement') for m in document['memories'] if isinstance(m, dict)}
+    interview = document.get('interview')
+    for question in (interview.get('questions') if isinstance(interview, dict) else None) or []:
+        if not isinstance(question, dict) or question.get('kind') != 'memory-category':
+            continue
+        ids = question.get('memory_ids')
+        if isinstance(ids, list) and ids and all(isinstance(i, str) and isinstance(statements.get(i), str) for i in ids):
+            question['memory_preview'] = [statements[i] for i in ids]
+
+
 def validate_report(document):
     try:
         from jsonschema import Draft202012Validator
     except ImportError as error:
         raise ValueError('JSON rendering requires jsonschema; install scripts/requirements.txt') from error
     schema = json.loads((Path(__file__).resolve().parent.parent/'schemas/discovery-report.schema.json').read_text())
+    fill_memory_previews(document)
     errors = sorted(Draft202012Validator(schema).iter_errors(document), key=lambda e: str(list(e.path)))
     if errors:
         error = errors[0]
@@ -49,8 +65,6 @@ def validate_report(document):
             selected=[memory_by_id[mid] for mid in question['memory_ids']]
             if any(m['category_id']!=question['category_id'] for m in selected):
                 raise ValueError('memory category mismatch')
-            if question['memory_preview'] != [m['statement'] for m in selected]:
-                raise ValueError('memory preview must match its typed memory statements')
             if not set(question.get('memory_decisions', {})) <= set(question['memory_ids']):
                 raise ValueError('memory_decisions must name the question\'s own memory_ids')
     for d in document['decisions']:

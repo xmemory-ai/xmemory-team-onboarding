@@ -71,7 +71,7 @@ python3 "$SKILL_DIR/scripts/session.py" --team "$TEAM" wait
 | `type` | What to do |
 | --- | --- |
 | `analyze` | Analyze `repository` (its `source`, `kind`, local `path` or `link`) into the run at `run_path`, following the discovery guidance below, and report as you go. `resumed: true` means you were already handed it before (for example in an earlier conversation): continue from what the run and scratch already hold. |
-| `finalize` | The maintainer pressed Next. Complete the interview for the analyzed repositories listed in the task, write every output below, then run `session.py report`. |
+| `finalize` | The maintainer pressed Next and is watching the page wait. Complete the interview for the analyzed repositories listed in the task, reporting each step with `prepare` (see [4. Show the interview](#4-show-the-interview)), write every output below, then run `session.py report`. |
 | `step2` | The maintainer asked you to run step 2. `handoff` is the full step 2 command with their decisions and their team; run `xmemory-prepare-memory` with it in this conversation, exactly as if they had pasted it. It starts by checking xmemcli; post its milestones to the page with `session.py --team "$TEAM" --run-id "$RUN_ID" note`, then call `wait` again. |
 | `finish` | The maintainer is done. Reconcile `handoff` and the decisions saved in the session (`session.py --team "$TEAM" status` prints them under `session.saved`) into the canonical files as after a pasted handoff, render again with `session.py report`, run `session.py --team "$TEAM" --run-id "$RUN_ID" stop`, and report the team's outputs. `stop` releases the team and stops the server only when no other team has work left; when it names teams that keep it running, call `wait` again and keep serving them. |
 | `reset` | The maintainer started this team from scratch. Stop working on the previous run (`previous_run`; keep its files) and wait again. |
@@ -129,6 +129,23 @@ Messages are short and factual ("Read 12 of 47 pull request descriptions; about 
 The page sends what the maintainer adds while you work; you receive it on your next `wait`. Repositories are analyzed one at a time; a team's several repositories still form one combined investigation and one package. Different teams are separate investigations with separate packages, even when they share a repository: never carry one team's findings into another's run.
 
 ### 4. Show the interview
+
+After Next, the maintainer waits on the page, which shows a spinner and these steps. Report each one as you start it and as it ends, with a short message as the work changes, and keep running `checkpoint` (which also tells the page the agent is alive):
+
+```sh
+python3 "$SKILL_DIR/scripts/session.py" --team "$TEAM" --run-id "$RUN_ID" prepare <step> [--status running|done|skipped|failed] [--message "short status"]
+```
+
+| Step | Covers |
+| --- | --- |
+| `read` | Read every analyzed repository's records in `discovery.json` and the run's notes. |
+| `themes` | Find the themes and connections across the repositories. |
+| `memories` | Propose the memories and their categories. |
+| `questions` | Write the interview questions. |
+| `write` | Write `discovery.json`, the briefing and the other outputs. |
+| `render` | Reported by the server itself each time you run `report`; do not report it. |
+
+These are step names for `prepare`, not commands: `prepare themes --status done`.
 
 After `finalize`, render the run's `discovery.json` through the session:
 

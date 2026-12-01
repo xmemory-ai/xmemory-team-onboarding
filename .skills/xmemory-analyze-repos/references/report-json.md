@@ -12,7 +12,7 @@ The top-level fields are:
 - `decisions`: before/after, rationale and alternatives, status/confidence, evidence/snapshot IDs, future-change constraint and exceptions.
 - `memories`: concrete proposed statements, scope, rationale, change triggers, evidence/decision IDs and status/confidence. Never silently mark interview-unconfirmed proposals confirmed.
 - `evidence`: stable source IDs, repository, kind, location, revision and concise source summary. Preserve proposal/claim/resolution distinctions in the findings that cite it.
-- `interview`: the existing structured interview format. Every memory-category question has `memory_ids` and a `memory_preview` exactly matching those records' statements, in order. All user responses start pending unless actually supplied.
+- `interview`: the existing structured interview format. Every memory-category question has `memory_ids`; its `memory_preview` is filled from those records' statements, in order, when the report is rendered, so leave it out (any value given is replaced). All user responses start pending unless actually supplied.
 - `coverage_notes`: explicit gaps and exclusions.
 - `documents`: optional long-form supporting material as `{filename, title, format, content}`. Markdown is presentation detail, not a substitute for typed snapshot/decision/memory fields. HTML is never an input field.
 

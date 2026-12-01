@@ -31,11 +31,19 @@ class TypedReportTest(unittest.TestCase):
     def test_complete_analysis_does_not_require_inventing_interview_answers(self):
         validate_report(fixture())
 
+    def test_memory_preview_comes_from_the_memories_it_names(self):
+        for preview in (['Changed meaning'], None):
+            d=fixture()
+            if preview is None: d['interview']['questions'][0].pop('memory_preview')
+            else: d['interview']['questions'][0]['memory_preview']=preview
+            validate_report(d)
+            question=d['interview']['questions'][0]
+            self.assertEqual(question['memory_preview'],[m['statement'] for m in d['memories'] if m['id'] in question['memory_ids']])
+
     def test_rejects_wrong_types_unknown_fields_and_broken_provenance(self):
         mutations=[lambda d:d.update(extra=True),
                    lambda d:d['repositories'][0]['stats'].update(code_lines='three'),
                    lambda d:d['memories'][0].update(evidence_ids=['missing']),
-                   lambda d:d['interview']['questions'][0].update(memory_preview=['Changed meaning']),
                    lambda d:d['repositories'][0]['snapshots'][0].update(status='pending'),
                    lambda d:d['repositories'][0]['snapshots'][0].update(commit_index=1),
                    lambda d:d['repositories'][0]['history'].update(first_parent_commits=40),

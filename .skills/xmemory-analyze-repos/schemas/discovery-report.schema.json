@@ -926,7 +926,6 @@
               "category_id",
               "proposal",
               "scope",
-              "memory_preview",
               "memory_ids",
               "memory_decision",
               "comment"

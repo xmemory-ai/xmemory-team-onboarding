@@ -34,6 +34,45 @@
     return Math.round(seconds / 3600) + ' h ago';
   }
 
+  function elapsed(timestamp) {
+    const seconds = Math.max(0, Math.round((Date.now() - Date.parse(timestamp)) / 1000));
+    const minutes = Math.floor(seconds / 60);
+    return minutes ? minutes + 'm ' + String(seconds % 60).padStart(2, '0') + 's' : seconds + 's';
+  }
+
+  // While the interview is prepared: a spinner, how long it has taken, each step, and when the agent was last heard from.
+  function tickPreparing() {
+    const panel = byId('preparing');
+    if (!state || panel.hidden) return;
+    const asked = (state.in_flight || {}).at || ((state.commands || []).find(c => c.type === 'finalize') || {}).at;
+    byId('preparing-clock').textContent = asked ? 'Preparing the interview · ' + elapsed(asked) : 'Preparing the interview';
+    const seen = (state.agent || {}).last_seen;
+    byId('preparing-heard').textContent = seen ? 'Last heard from the agent ' + ago(seen) + '.' : '';
+  }
+
+  function renderPreparing(show) {
+    const panel = byId('preparing');
+    panel.hidden = !show;
+    if (!show) return;
+    const taken = (state.in_flight || {}).type === 'finalize';
+    const preparing = (taken && state.preparing) || {steps: {}};
+    byId('preparing-steps').replaceChildren(...(state.prepare_steps || []).map(step => {
+      const entry = preparing.steps[step.name];
+      const status = entry ? entry.status : 'pending';
+      const item = element('li', undefined, status);
+      const mark = {done: '✓', skipped: '–', failed: '✗', running: '…', pending: '○'}[status];
+      item.append(element('span', mark, 'mark'), element('span', step.label));
+      if (entry && entry.attempts > 1) item.append(element('span', ' · attempt ' + entry.attempts, 'meta'));
+      if (entry && entry.message) item.append(element('span', ' · ' + entry.message, 'meta'));
+      return item;
+    }));
+    // A failed check goes back to the agent, which fixes discovery.json and renders again; say so rather than alarm.
+    const problem = state.report.error;
+    byId('preparing-problem').textContent = problem ? 'The last check found a problem, and the agent is fixing it: ' +
+      problem.replace(/^cannot render \S+: /, '') : '';
+    tickPreparing();
+  }
+
   function percent(repository) {
     if (repository.status === 'analyzed') return 100;
     const steps = state.steps;
@@ -217,11 +256,13 @@
         'Every repository is analyzed. Add more, or go on to the interview.') :
         busy ? busy + ' still to analyze. Next becomes available when they are done.' : 'Add a repository to begin.';
     }
-    if (state.report.error && state.phase === 'finalizing') nextState.textContent += ' Last render problem: ' + state.report.error;
+    renderPreparing(state.phase === 'finalizing');
     // Opening the interview follows the agent finishing it, not a page reload.
     if (previousPhase === 'finalizing' && state.phase === 'report') location.assign(base + '/report');
     previousPhase = state.phase;
   }
+
+  setInterval(tickPreparing, 1000);
 
   function connect() {
     const status = byId('connection');

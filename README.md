@@ -35,7 +35,7 @@ python3 .skills/xmemory-prepare-memory/scripts/instance.py seed "output/step/xme
 python3 .skills/xmemory-prepare-memory/scripts/instance.py delete-trial "output/step/xmemory-prepare-memory/<TEAM>/<RUN_ID>"
 ```
 
-`instance.py` sends each batch under `seed/` (at most 50 mutations) as one `xmemcli write --mutations-file`, stops at the first refusal and resumes there on the next run, creates the final instance only from a schema and seed the trial took whole and answered from, and never replaces it. Deleting an instance needs a person at a terminal.
+`instance.py` sends each batch under `seed/` (at most 50 mutations) as one `uvx xmemcli@latest write --mutations-file`, stops at the first refusal and resumes there on the next run, creates the final instance only from a schema and seed the trial took whole and answered from, and never replaces it. Deleting an instance needs a person at a terminal.
 
 ## Tests
 

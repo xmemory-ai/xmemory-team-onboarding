@@ -2,11 +2,11 @@ tmp/
 /output/step/
 .DS_Store
 
-# xmemcli's local files, wherever they land in this workspace; never committed.
+# xmemcli's local files, in every subdirectory of this workspace; never committed.
 # .xmemrc.json holds the API key and the origin it is bound to (auth login writes it);
 # a malformed one is moved aside to .xmemrc.json.invalid*.
-.xmemrc.json
-.xmemrc.json.invalid*
+**/.xmemrc.json
+**/.xmemrc.json.invalid*
 # .xmemory.json binds a directory to instances. xmemcli means it to be committed in a product
 # repository, but here every team's instance is local to whoever onboards it.
-.xmemory.json
+**/.xmemory.json

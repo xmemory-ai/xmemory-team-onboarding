@@ -10,7 +10,7 @@ Analyze a team's repositories, decide with the team what its memory should keep,
 
 The component map on each report is laid out by [nodelinkviz](.skills/xmemory-analyze-repos/nodelinkviz/README.md), a Rust layered orthogonal layout compiled to WebAssembly and inlined into the page, so the report stays one offline file.
 
-Requirements: `python3` with `jsonschema` and `pyyaml` for the renderers (`pip install -r .skills/xmemory-analyze-repos/scripts/requirements.txt pyyaml`), `uv` for `uvx xmemcli@latest`, and `cloc` for the code counts.
+Requirements: `python3` with `jsonschema` and `pyyaml` for the renderers (`pip install -r .skills/xmemory-analyze-repos/scripts/requirements.txt`), `uv` for `uvx xmemcli@latest`, and `cloc` for the code counts.
 
 ## Where the memory goes
 

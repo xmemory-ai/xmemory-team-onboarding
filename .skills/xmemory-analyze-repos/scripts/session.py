@@ -337,19 +337,23 @@ def host_access(host, user='git', port=None):
 
 
 def tool_report(hosts=()):
-    """What the analysis runs on. Git is required, and so is a way into GitHub: gh or ssh, signed in.
+    """What the analysis runs on. Git is required, and so is a way into each repository's GitHub host: gh or ssh.
 
-    gh and ssh describe the default GitHub host; `hosts` holds every other host a repository names (a GitHub
-    Enterprise Server, an ssh alias), each checked the same way."""
+    gh and ssh are only looked for here, which needs no network. Signing in is checked per host, and only for the
+    `hosts` repositories name (github.com, a GitHub Enterprise Server, an ssh alias): a team whose repositories live
+    on its own GitHub server never has github.com checked, and nothing is checked before a repository is named."""
     tools = {'python': {'status': 'ok', 'version': platform.python_version()}}
     git = shutil.which('git')
     code, version = first_line([git, '--version']) if git else (None, '')
     tools['git'] = {'status': 'ok', 'version': version} if code == 0 else {
         'status': 'missing', 'detail': 'Install Git (https://git-scm.com/downloads); discovery reads history through it.'}
-    default = github_host()
-    tools.update(host_access(default))
-    tools['github_host'] = default
-    tools['hosts'] = {host: host_access(host) for host in sorted(set(hosts) - {default})}
+    gh = shutil.which('gh')
+    code, version = first_line([gh, '--version']) if gh else (None, '')
+    tools['gh'] = {'status': 'ok', 'version': version} if code == 0 else {
+        'status': 'missing', 'detail': 'Install the GitHub CLI (https://cli.github.com); pull requests and branch rules are read through it.'}
+    tools['ssh'] = {'status': 'ok'} if shutil.which('ssh') else {'status': 'missing', 'detail': 'Optional. Without ssh, clone over HTTPS.'}
+    tools['github_host'] = github_host()
+    tools['hosts'] = {host: host_access(host) for host in sorted(set(hosts))}
     try:
         import jsonschema  # noqa: F401  (the report renderer validates with it)
         tools['jsonschema'] = {'status': 'ok'}
@@ -364,30 +368,33 @@ TOOL_NAMES = ('python', 'git', 'gh', 'ssh', 'jsonschema')
 
 
 def access_entry(tools, host=None):
-    """The {gh, ssh} pair for host in a tool report; the default host's when host is None or names it."""
+    """The {gh, ssh} pair the tool report holds for host (the default host when None); {} when it was not checked."""
     tools = tools or {}
-    if host in (None, tools.get('github_host', DEFAULT_GITHUB_HOST)):
-        return {'gh': tools.get('gh') or {}, 'ssh': tools.get('ssh') or {}}
-    return (tools.get('hosts') or {}).get(host) or {}
+    return (tools.get('hosts') or {}).get(host or tools.get('github_host', DEFAULT_GITHUB_HOST)) or {}
 
 
 def signed_in(entry):
     return [name for name in ('gh', 'ssh') if (entry.get(name) or {}).get('status') == 'authenticated']
 
 
-def access(tools, host=None):
+def access(tools, host=None, repositories=()):
     """Whether the analysis may start: gh or ssh is signed in to the GitHub host. {ok, host, via, message, fix}.
 
     Without either, nothing can tell whose repositories these are or read their pull requests, so nothing is
-    queued and no analysis is handed out; the page checks again by itself until one of them works."""
+    queued and no analysis is handed out; the page checks again by itself until one of them works. Asked about no
+    host in particular, the hosts are those the report checked and those the repositories name; before any is
+    named nothing has been checked, and nothing stands in the way of adding the first repository."""
     tools = tools or {}
-    default = tools.get('github_host', DEFAULT_GITHUB_HOST)
-    # Asked about no host in particular, any GitHub host this machine is signed in to opens the session.
-    for candidate in [host] if host else [default, *(tools.get('hosts') or {})]:
+    named = [r.get('host') for r in repositories or () if r.get('host')]
+    candidates = [host] if host else list(dict.fromkeys([*(tools.get('hosts') or {}), *named]))
+    if not candidates:
+        return {'ok': True, 'host': None, 'via': [], 'message': None, 'fix': []}
+    # Any GitHub host this machine is signed in to opens the session.
+    for candidate in candidates:
         via = signed_in(access_entry(tools, candidate))
         if via:
             return {'ok': True, 'host': candidate, 'via': via, 'message': None, 'fix': []}
-    host = host or default
+    host = host or candidates[0]
     entry = access_entry(tools, host)
     fix = [entry[name]['detail'] for name in ('gh', 'ssh') if (entry.get(name) or {}).get('detail')]
     if not entry:
@@ -550,7 +557,7 @@ def resolve_sources(texts, tools):
             if entry is None:
                 entry = checked[host] = {'gh': github_gh(host),
                                          'ssh': github_ssh(ssh.get('host') or host, ssh.get('user') or 'git', ssh.get('port'))}
-        found = access({'github_host': host, **entry})
+        found = access({'hosts': {host: entry}}, host)
         if not found['ok']:
             raise ValueError(f'{described["source"]}: ' + ' '.join([found['message'].replace(' this page checks again by itself.', ''), *found['fix']]))
         return entry, found
@@ -669,10 +676,14 @@ class Session:
         if run_id is not None and run_id != self.state['run_id']:
             raise Conflict(f'run {run_id} was cancelled by Start from scratch. Stop its research and call wait again.')
 
+    def access(self):
+        """The gate for this team: gh or ssh signed in to a GitHub host its repositories name. Callers hold the condition."""
+        return access(self.state['tools'], repositories=self.state['repositories'])
+
     def public(self):
         """What the page sees: the session plus how to draw it."""
         agents = self.hub.agents(self.paths.slug) if self.hub is not None else {}
-        gate = {**access(self.state['tools']), 'checking': bool(self.hub is not None and self.hub.checking),
+        gate = {**self.access(), 'checking': bool(self.hub is not None and self.hub.checking),
                 'checked_at': (self.state['tools'] or {}).get('checked_at')}
         return {**self.state, 'steps': [{'name': n, 'label': l} for n, l in STEPS],
                 'prepare_steps': [{'name': n, 'label': l} for n, l in PREPARE_STEPS], 'agent_working': self.held(),
@@ -704,8 +715,8 @@ class Session:
             repository = {**described, 'id': identifier, 'added_from': added_from, 'added_at': now(),
                           'status': 'queued', 'handed_out': False, 'steps': {}, 'current_step': None, 'message': '',
                           'revision': None, 'started_at': None, 'finished_at': None}
-            if described.get('access') and described.get('host') != (self.state['tools'] or {}).get('github_host', DEFAULT_GITHUB_HOST):
-                # What was learned about another GitHub host is kept with the tools, so the page shows who signs in there.
+            if described.get('access') and described.get('host'):
+                # What was learned about the repository's GitHub host is kept with the tools, so the page shows who signs in there.
                 self.state['tools'].setdefault('hosts', {})[described['host']] = described['access']
             self.state['repositories'].append(repository)
             known[described['key']] = repository
@@ -806,7 +817,7 @@ class Session:
             if task['type'] == 'finalize':
                 state['preparing'] = {'started_at': now(), 'steps': {}}
                 self.event('The agent is preparing the interview')
-        elif access(state['tools'])['ok']:
+        elif self.access()['ok']:
             # No analysis is handed out while neither gh nor ssh is signed in; the page says so and checks again.
             for repository in state['repositories']:
                 if repository['status'] == 'analyzing':
@@ -1022,9 +1033,9 @@ class Hub:
                 self.tools = tools
                 for session in sessions:
                     with session.cond:
-                        before = access(session.state['tools'])['ok']
+                        before = session.access()['ok']
                         session.state['tools'] = json.loads(json.dumps(tools))
-                        after = access(tools)
+                        after = session.access()
                         if after['ok'] != before:
                             session.event(f'GitHub access works now ({", ".join(after["via"])}); repositories can be added' if after['ok']
                                           else 'GitHub access was lost: neither gh nor ssh is signed in')
@@ -1555,7 +1566,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 document = None
                 with session.cond:
-                    blocked = not access(session.state['tools'])['ok']
+                    blocked = not session.access()['ok']
                 if blocked:
                     # An open page keeps looking while access is missing, so signing in elsewhere shows up here.
                     hub.recheck(older_than=ACCESS_RECHECK_SECONDS)
@@ -1765,19 +1776,26 @@ def research(paths, run_id, command):
 EXIT_NO_ACCESS = 3
 
 
+def source_host(text):
+    """The GitHub host a source names, or None: a local checkout names its origin's. Reads no network."""
+    try:
+        described = describe_source(text)
+        if described['kind'] == 'path':
+            ok, origin, _ = git('-C', described['path'], 'remote', 'get-url', 'origin', timeout=10)
+            described = describe_source(origin) if ok and origin else {}
+    except ValueError:
+        return None  # reported with the other problems once the server looks at it
+    return described.get('host')
+
+
 def command_start(paths, args):
-    hosts = set()
-    for source in args.sources:
-        try:
-            hosts.add(describe_source(source).get('host'))
-        except ValueError:
-            pass  # reported with the other problems once the server looks at it
+    hosts = {source_host(source) for source in args.sources}
     tools = tool_report(hosts - {None})
     for name in TOOL_NAMES:
         tool = tools[name]
         who = f'as {tool["login"]}' if tool.get('login') else ''
         print(' '.join(filter(None, [f'{name}:', tool['status'], who, tool.get('version'), tool.get('detail')])), file=sys.stderr)
-    for host, entry in tools['hosts'].items():
+    for host, entry in tools['hosts'].items():  # only the hosts the repositories named
         print(f'{host}: ' + ', '.join(f'{name} {entry[name]["status"]}' + (f' as {entry[name]["login"]}' if entry[name].get('login') else '')
                                       for name in ('gh', 'ssh')), file=sys.stderr)
     if tools['git']['status'] != 'ok':
@@ -1816,9 +1834,10 @@ def command_start(paths, args):
                    'repositories': [{k: r[k] for k in ('id', 'name', 'status')} for r in state['repositories']]}
     if not args.no_open:
         webbrowser.open(url)
-    if (tools.get('gh') or {}).get('api'):
+    through = [entry['gh'] for entry in tools['hosts'].values() if (entry.get('gh') or {}).get('api')]
+    if through:
         # gh is signed in but cannot reach GitHub here: say how the analysis reads the API instead.
-        summary['github_api'] = tools['gh']['note']
+        summary['github_api'] = through[0]['note']
     print(json.dumps({**summary, 'tools': {name: tools[name]['status'] for name in TOOL_NAMES},
                       'access': {k: gate[k] for k in ('ok', 'host', 'via', 'message', 'fix')}}, indent=2))
     if not gate['ok']:

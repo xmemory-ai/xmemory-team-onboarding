@@ -575,9 +575,9 @@ time.sleep(60)
 class AccessTest(unittest.TestCase):
     """A repository is only taken when gh or ssh is signed in to its own GitHub host, whatever that host is."""
 
-    TOOLS = {'github_host': 'github.com',
+    TOOLS = {'github_host': 'github.com', 'hosts': {'github.com': {
              'gh': {'status': 'authenticated', 'login': 'ada'},
-             'ssh': {'status': 'unauthenticated', 'detail': 'no key'}}
+             'ssh': {'status': 'unauthenticated', 'detail': 'no key'}}}}
 
     def test_a_github_url_keeps_its_host_port_and_ssh_alias(self):
         found = session.describe_source('https://github.example.test:8443/Org/Repo/tree/main')
@@ -597,8 +597,8 @@ class AccessTest(unittest.TestCase):
                          ('github.example.test', 'git@ghe:org/repo.git', 'https://github.example.test/org/repo'))
 
     def test_nothing_is_queued_or_handed_out_without_access_and_a_recheck_opens_it(self):
-        refused = {'github_host': 'github.com', 'gh': {'status': 'unauthenticated', 'detail': 'Run `gh auth login`'},
-                   'ssh': {'status': 'missing', 'detail': 'ssh is not installed'}}
+        refused = {'github_host': 'github.com', 'hosts': {'github.com': {'gh': {'status': 'unauthenticated', 'detail': 'Run `gh auth login`'},
+                   'ssh': {'status': 'missing', 'detail': 'ssh is not installed'}}}}
         self.assertFalse(session.access(refused)['ok'])
         resolved, problems = session.resolve_sources(['org/repo', 'https://github.example.test/org/repo'], refused)
         self.assertEqual(resolved, [])
@@ -612,7 +612,7 @@ class AccessTest(unittest.TestCase):
                 team.save()
             self.assertEqual(hub.wait(0.1)['type'], 'idle')
             with team.cond:
-                team.state['tools']['gh'] = {'status': 'authenticated', 'login': 'ada'}
+                team.state['tools']['hosts']['github.com']['gh'] = {'status': 'authenticated', 'login': 'ada'}
                 team.save()
             self.assertEqual(hub.wait(0.1)['type'], 'analyze')
         # The host is authenticated separately from github.com.
@@ -630,8 +630,31 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(calls, [('gh', 'github.example.test'), ('ssh', 'github.example.test', None)])
         self.assertEqual(resolved[0]['clone_url'], 'https://github.example.test/org/repo.git')
         self.assertEqual(resolved[0]['access']['gh']['login'], 'ada')
+    def test_nothing_is_checked_before_a_repository_names_its_host(self):
+        """Only gh --version runs until a repository is named; then only that repository's host is checked."""
+        calls = []
+        original = session.github_gh, session.github_ssh
+        session.github_gh = lambda host: calls.append(('gh', host)) or {'status': 'authenticated', 'login': 'ada'}
+        session.github_ssh = lambda host, user='git', port=None: calls.append(('ssh', host)) or {'status': 'unreachable'}
+        try:
+            tools = session.tool_report()
+            self.assertEqual(calls, [])
+            self.assertEqual(tools['hosts'], {})
+            self.assertIn(tools['gh']['status'], ('ok', 'missing'))
+            self.assertTrue(session.access(tools)['ok'])
+            tools = session.tool_report({'github.example.test'})
+            self.assertEqual(calls, [('gh', 'github.example.test'), ('ssh', 'github.example.test')])
+            self.assertEqual(list(tools['hosts']), ['github.example.test'])
+        finally:
+            session.github_gh, session.github_ssh = original
+        # A team's repository on a host nobody checked yet keeps it closed until the check says who signs in there.
+        repositories = [{'host': 'github.example.test'}]
+        self.assertFalse(session.access({'hosts': {}}, repositories=repositories)['ok'])
+        self.assertIn('--hostname github.example.test', ' '.join(session.access({'hosts': {}}, repositories=repositories)['fix']))
+        self.assertTrue(session.access(tools, repositories=repositories)['ok'])
+
     def test_a_checkout_stands_for_its_github_origin_and_is_refused_without_one(self):
-        signed = {'github_host': 'github.com', 'gh': {'status': 'authenticated', 'login': 'ada'}, 'ssh': {'status': 'unauthenticated'}}
+        signed = {'github_host': 'github.com', 'hosts': {'github.com': {'gh': {'status': 'authenticated', 'login': 'ada'}, 'ssh': {'status': 'unauthenticated'}}}}
         with tempfile.TemporaryDirectory() as directory:
             checkout = make_repository(Path(directory) / 'checkout', github='acme/product').resolve()
             resolved, problems = session.resolve_sources([str(checkout)], signed)
@@ -642,7 +665,7 @@ class AccessTest(unittest.TestCase):
             self.assertEqual((found['name'], found['host'], found['key'], found['link']),
                              ('acme/product', 'github.com', 'github.com/acme/product', 'https://github.com/acme/product'))
             self.assertEqual(found['access']['gh']['login'], 'ada')
-            unsigned = {'github_host': 'github.com', 'gh': {'status': 'unauthenticated'}, 'ssh': {'status': 'unauthenticated'}}
+            unsigned = {'github_host': 'github.com', 'hosts': {'github.com': {'gh': {'status': 'unauthenticated'}, 'ssh': {'status': 'unauthenticated'}}}}
             self.assertIn('Neither gh nor ssh', session.resolve_sources([str(checkout)], unsigned)[1][0])
             local = make_repository(Path(directory) / 'local').resolve()
             elsewhere = make_repository(Path(directory) / 'elsewhere').resolve()
@@ -682,7 +705,7 @@ class GhBehindASandbox(unittest.TestCase):
     def test_the_token_working_from_python_counts_as_signed_in(self):
         found = self.check({'status': 'authenticated', 'login': 'ada'})
         self.assertEqual((found['status'], found['login'], found['api']), ('authenticated', 'ada', 'github_api.py'))
-        self.assertTrue(session.access({'github_host': 'github.com', 'gh': found, 'ssh': {'status': 'unreachable'}})['ok'])
+        self.assertTrue(session.access({'hosts': {'github.com': {'gh': found, 'ssh': {'status': 'unreachable'}}}})['ok'])
 
     def test_otherwise_it_says_what_failed_both_ways(self):
         found = self.check({'status': 'unreachable', 'detail': 'api.github.com: timed out'})

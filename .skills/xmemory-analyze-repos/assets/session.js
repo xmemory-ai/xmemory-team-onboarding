@@ -174,8 +174,8 @@
     // Who GitHub sees, shown beside the input so it is known before anything is added.
     const access = state.tools || {};
     const who = (label, tool) => !tool || !tool.status ? null : label + ': ' + (tool.login ? tool.login : tool.status === 'missing' ? 'not installed' : tool.status === 'unauthenticated' ? 'not signed in' : tool.status.replace('-', ' '));
-    const defaultHost = access.github_host || 'github.com';
-    const lines = [[defaultHost, access], ...Object.entries(access.hosts || {})].map(([host, entry]) => {
+    // Only the GitHub hosts the repositories name are checked, so nothing shows before the first one is added.
+    const lines = Object.entries(access.hosts || {}).map(([host, entry]) => {
       const identity = [who('gh', entry.gh), who('ssh', entry.ssh)].filter(Boolean);
       return identity.length ? (host === 'github.com' ? 'GitHub user' : host) + ' · ' + identity.join(' · ') : null;
     }).filter(Boolean);
@@ -212,7 +212,7 @@
     }));
     if (!state.events.length) events.append(element('li', 'Nothing yet.', 'meta'));
     const tools = byId('tools');
-    const toolNames = {python: 'Python', git: 'Git', gh: 'GitHub CLI at ' + defaultHost, ssh: 'SSH to ' + defaultHost, jsonschema: 'jsonschema (renders the interview)'};
+    const toolNames = {python: 'Python', git: 'Git', gh: 'GitHub CLI', ssh: 'SSH', jsonschema: 'jsonschema (renders the interview)'};
     const listed = Object.keys(toolNames).filter(name => access[name] && access[name].status).map(name => [toolNames[name], access[name]]);
     for (const [host, entry] of Object.entries(access.hosts || {})) {
       for (const [name, label] of [['gh', 'GitHub CLI at '], ['ssh', 'SSH to ']]) {

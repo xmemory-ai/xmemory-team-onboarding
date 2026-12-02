@@ -53,6 +53,7 @@ import urllib.request
 import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import github_api  # noqa: E402  (beside this script)
 
 
 SKILL = 'xmemory-analyze-repos'
@@ -279,6 +280,10 @@ def first_line(command):
     return result.returncode, lines[0] if lines else ''
 
 
+# How gh says it could not verify a TLS certificate: in the Claude Code sandbox on macOS, every request (x509: OSStatus -26276).
+TLS_FAILURE = re.compile(r'x509|failed to verify certificate', re.I)
+
+
 def github_gh(host=DEFAULT_GITHUB_HOST):
     """Whether the GitHub CLI is signed in to host, and as whom."""
     gh = shutil.which('gh')
@@ -290,6 +295,14 @@ def github_gh(host=DEFAULT_GITHUB_HOST):
     code, login = first_line([gh, 'api', '--hostname', host, 'user', '--jq', '.login'])
     if code == 0 and login:
         return {'status': 'authenticated', 'version': version, 'login': login}
+    if code is not None and TLS_FAILURE.search(login):
+        # gh is signed in but cannot verify TLS here (an agent's sandbox on macOS); its token may still work from Python.
+        through = github_api.login(host)
+        if through['status'] == 'authenticated':
+            return {'status': 'authenticated', 'version': version, 'login': through['login'], 'api': 'github_api.py',
+                    'note': 'gh cannot verify TLS here; read the API with scripts/github_api.py, which sends gh\'s token from Python.'}
+        return {'status': 'unauthenticated', 'version': version,
+                'detail': f'gh cannot verify TLS here ({login}), and its token did not work from Python either: {through["detail"]}'}
     return {'status': 'unauthenticated', 'version': version,
             'detail': f'Run `{login_command}` in a terminal to include pull requests and branch rules.'}
 
@@ -1803,6 +1816,9 @@ def command_start(paths, args):
                    'repositories': [{k: r[k] for k in ('id', 'name', 'status')} for r in state['repositories']]}
     if not args.no_open:
         webbrowser.open(url)
+    if (tools.get('gh') or {}).get('api'):
+        # gh is signed in but cannot reach GitHub here: say how the analysis reads the API instead.
+        summary['github_api'] = tools['gh']['note']
     print(json.dumps({**summary, 'tools': {name: tools[name]['status'] for name in TOOL_NAMES},
                       'access': {k: gate[k] for k in ('ok', 'host', 'via', 'message', 'fix')}}, indent=2))
     if not gate['ok']:

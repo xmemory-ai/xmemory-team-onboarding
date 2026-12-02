@@ -661,5 +661,35 @@ class AccessTest(unittest.TestCase):
             self.assertTrue(state.held())
 
 
+class GhBehindASandbox(unittest.TestCase):
+    """gh signed in but unable to verify TLS (an agent's sandbox): its token, sent from Python, opens the session."""
+
+    def check(self, through):
+        directory = tempfile.TemporaryDirectory()
+        gh = Path(directory.name) / 'gh'
+        gh.write_text('#!/bin/sh\n[ "$1" = "--version" ] && echo "gh version 2.80.0" && exit 0\n'
+                      'echo \'Get "https://api.github.com/user": tls: failed to verify certificate: x509: OSStatus -26276\' >&2\nexit 1\n')
+        gh.chmod(0o755)
+        saved_path, saved_login = os.environ['PATH'], session.github_api.login
+        os.environ['PATH'] = f'{directory.name}:{saved_path}'
+        session.github_api.login = lambda host: through
+        try:
+            return session.github_gh('github.com')
+        finally:
+            os.environ['PATH'], session.github_api.login = saved_path, saved_login
+            directory.cleanup()
+
+    def test_the_token_working_from_python_counts_as_signed_in(self):
+        found = self.check({'status': 'authenticated', 'login': 'ada'})
+        self.assertEqual((found['status'], found['login'], found['api']), ('authenticated', 'ada', 'github_api.py'))
+        self.assertTrue(session.access({'github_host': 'github.com', 'gh': found, 'ssh': {'status': 'unreachable'}})['ok'])
+
+    def test_otherwise_it_says_what_failed_both_ways(self):
+        found = self.check({'status': 'unreachable', 'detail': 'api.github.com: timed out'})
+        self.assertEqual(found['status'], 'unauthenticated')
+        self.assertIn('cannot verify TLS', found['detail'])
+        self.assertIn('timed out', found['detail'])
+
+
 if __name__ == '__main__':
     unittest.main()

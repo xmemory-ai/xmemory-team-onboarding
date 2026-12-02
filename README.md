@@ -37,6 +37,10 @@ python3 .skills/xmemory-prepare-memory/scripts/instance.py delete-trial "output/
 
 `instance.py` sends each batch under `seed/` (at most 50 mutations) as one `uvx xmemcli@latest write --mutations-file`, stops at the first refusal and resumes there on the next run, creates the final instance only from a schema and seed the trial took whole and answered from, and never replaces it. Deleting an instance needs a person at a terminal.
 
+## In a sandboxed agent
+
+Step 1 runs in an agent's sandbox, such as Claude Code's, given `github.com` and `api.github.com` (and a GitHub Enterprise host the repositories name). There, `gh` stays signed in but cannot verify TLS on macOS (`x509: OSStatus -26276`), and ssh cannot reach GitHub. The session clones over HTTPS, with `gh` as git's credential helper, which needs no network. Its access check sends `gh`'s token from Python when `gh`'s own request fails that way. The analysis then reads pull requests, reviews and branch rules through `.skills/xmemory-analyze-repos/scripts/github_api.py`, which takes `gh api`'s arguments for reading. It also leaves out the `Connection: close` urllib sends, since the sandbox's proxy otherwise cuts answers at 16 KiB. The page does not open by itself there: open the URL `start` prints.
+
 ## Tests
 
 ```sh

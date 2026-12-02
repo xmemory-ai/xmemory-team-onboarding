@@ -1334,6 +1334,15 @@ class Handler(BaseHTTPRequestHandler):
         # A fixed Host guards against DNS rebinding: other names resolving to 127.0.0.1 are refused.
         return self.headers.get('Host') in (f'127.0.0.1:{self.server.port}', f'localhost:{self.server.port}')
 
+    def local_post(self):
+        """A POST the page or the agent's own commands sent: JSON, and from this server's origin when one is named.
+
+        SECURITY-REVIEW: browsers always name the Origin on a POST, so a page elsewhere is refused here; the agent's
+        commands (urllib) name none and are let through by the session token, which only they and our pages hold."""
+        media = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+        origin = self.headers.get('Origin')
+        return media == 'application/json' and origin in (None, f'http://127.0.0.1:{self.server.port}', f'http://localhost:{self.server.port}')
+
     def authorized(self):
         token = self.headers.get('X-Session-Token') or parse_qs(urlsplit(self.path).query).get('token', [''])[0]
         return secrets.compare_digest(token, self.server.token)
@@ -1351,6 +1360,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        # SECURITY-REVIEW: every route, /api/health included, answers only under its own Host (DNS rebinding).
+        if not self.allowed_host():
+            return self.reply(403, {'error': 'unexpected Host'})
         team, route = self.team_route()
         if team is None and route == '/api/health':
             # Readable from any page, the saved report.html included, to tell whether its team's session is still up.
@@ -1363,8 +1375,6 @@ class Handler(BaseHTTPRequestHandler):
                 except (Conflict, ValueError):
                     health.update(team=asked, run_id=None)
             return self.reply(200, health, extra=[('Access-Control-Allow-Origin', '*')])
-        if not self.allowed_host():
-            return self.reply(403, {'error': 'unexpected Host'})
         if team is None:
             if route == '/':
                 return self.reply(200, teams_page(self.server.port, self.server.token), 'text/html')
@@ -1412,7 +1422,11 @@ class Handler(BaseHTTPRequestHandler):
             raise Conflict(str(error)) from error
 
     def do_POST(self):
-        if not self.allowed_host() or not self.authorized():
+        if not self.allowed_host():
+            return self.reply(403, {'error': 'unexpected Host'})
+        if not self.local_post():
+            return self.reply(403, {'error': 'only JSON from this page or the agent'})
+        if not self.authorized():
             return self.reply(403, {'error': 'missing session token'})
         try:
             length = int(self.headers.get('Content-Length') or 0)

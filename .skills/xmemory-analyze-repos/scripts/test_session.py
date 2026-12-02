@@ -492,6 +492,27 @@ time.sleep(60)
             return json.loads(self.run_session('wait', '--timeout', timeout, team=team))
 
         self.assertEqual(post('/api/teams', {'name': 'Payments Platform'}), {'team': 'payments-platform', 'url': '/t/payments-platform/'})
+        # SECURITY-REVIEW: a rebound Host, a foreign Origin or a body that is not JSON is refused, token or not.
+        def refused(route, method='GET', headers=(), body=None):
+            request = urllib.request.Request(f'http://127.0.0.1:{port}{route}', data=body, method=method,
+                                             headers={'X-Session-Token': token, **dict(headers)})
+            with self.assertRaises(urllib.error.HTTPError, msg=(route, headers)) as caught:
+                urllib.request.urlopen(request)
+            return caught.exception.code
+        rebound = {'Host': f'evil.example:{port}'}
+        for route in ('/api/health', '/', '/t/payments-platform/', '/api/teams'):
+            self.assertEqual(refused(route, headers=rebound), 403)
+        body = json.dumps({'name': 'Elsewhere'}).encode()
+        for headers in ({'Content-Type': 'application/json', **rebound, 'Origin': f'http://evil.example:{port}'},
+                        {'Content-Type': 'application/json', 'Origin': 'https://elsewhere.example'},
+                        {'Content-Type': 'text/plain; x=application/json', 'Origin': f'http://127.0.0.1:{port}'}):
+            self.assertEqual(refused('/api/teams', 'POST', headers, body), 403)
+        self.assertEqual(refused('/api/teams', 'POST', {'Content-Type': 'application/json', 'X-Session-Token': 'wrong'}, body), 403)
+        page_post = urllib.request.Request(f'http://127.0.0.1:{port}/api/teams', data=json.dumps({'name': 'Payments Platform'}).encode(),
+                                           method='POST', headers={'Content-Type': 'application/json; charset=utf-8', 'X-Session-Token': token,
+                                                                   'Origin': f'http://localhost:{port}'})
+        with urllib.request.urlopen(page_post) as response:
+            self.assertEqual(json.loads(response.read())['team'], 'payments-platform')
         # A repository typed where the team's name goes is refused; the team is named, its repositories added on its page.
         for repository in ('https://github.com/acme/brewlog', 'acme/brewlog', 'git@github.com:acme/brewlog.git', 'github.example.test/acme/brewlog', '~/src/brewlog'):
             with self.assertRaises(urllib.error.HTTPError, msg=repository) as refused:

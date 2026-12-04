@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+from contextlib import redirect_stderr
 
 import session
 from test_discovery import fixture
@@ -568,6 +569,14 @@ time.sleep(60)
                         {'Content-Type': 'application/json', 'Origin': 'https://elsewhere.example'},
                         {'Content-Type': 'text/plain; x=application/json', 'Origin': f'http://127.0.0.1:{port}'}):
             self.assertEqual(refused('/api/teams', 'POST', headers, body), 403)
+        # Origin, media type and token are valid, so only the Host check can refuse this one.
+        self.assertEqual(refused('/api/teams', 'POST', {
+            'Content-Type': 'application/json', 'Origin': f'http://127.0.0.1:{port}', **rebound}, body), 403)
+        listed = urllib.request.Request(f'http://127.0.0.1:{port}/api/teams', headers={'X-Session-Token': token})
+        with urllib.request.urlopen(listed) as response:
+            names = [team['name'] for team in json.loads(response.read())['teams']]
+        self.assertIn('Payments Platform', names)
+        self.assertNotIn('Elsewhere', names)
         self.assertEqual(refused('/api/teams', 'POST', {'Content-Type': 'application/json', 'X-Session-Token': 'wrong'}, body), 403)
         page_post = urllib.request.Request(f'http://127.0.0.1:{port}/api/teams', data=json.dumps({'name': 'Payments Platform'}).encode(),
                                            method='POST', headers={'Content-Type': 'application/json; charset=utf-8', 'X-Session-Token': token,
@@ -734,6 +743,30 @@ class AccessTest(unittest.TestCase):
         self.assertFalse(session.access({'hosts': {}}, repositories=repositories)['ok'])
         self.assertIn('--hostname github.example.test', ' '.join(session.access({'hosts': {}}, repositories=repositories)['fix']))
         self.assertTrue(session.access(tools, repositories=repositories)['ok'])
+
+    def test_a_local_checkout_without_git_prints_the_install_instructions(self):
+        original_which, original_git = session.shutil.which, session.git
+
+        def which(name, *args, **kwargs):
+            if name == 'git':
+                return None
+            return original_which(name, *args, **kwargs)
+
+        def boom(*args, **kwargs):
+            raise FileNotFoundError(2, 'git')
+
+        session.shutil.which, session.git = which, boom
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                code = session.command_start(None, type('A', (), {
+                    'sources': ['/tmp/not-a-real-checkout-xyz'], 'team': 'Payments', 'no_open': True,
+                    'invocation_prefix': 'dollar'})())
+        finally:
+            session.shutil.which, session.git = original_which, original_git
+        self.assertEqual(code, 2)
+        self.assertIn('Git is required and was not found.', err.getvalue())
+        self.assertIn('https://git-scm.com/downloads', err.getvalue())
 
     def test_a_checkout_stands_for_its_github_origin_and_is_refused_without_one(self):
         signed = {'github_host': 'github.com', 'hosts': {'github.com': {'gh': {'status': 'authenticated', 'login': 'ada'}, 'ssh': {'status': 'unauthenticated'}}}}

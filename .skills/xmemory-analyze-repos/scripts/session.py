@@ -36,6 +36,7 @@ from pathlib import Path
 import platform
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -331,9 +332,49 @@ def github_ssh(host=DEFAULT_GITHUB_HOST, user='git', port=None):
     return {'status': 'unreachable', 'detail': (output.strip().splitlines() or [f'ssh to {host} failed'])[-1]}
 
 
-def host_access(host, user='git', port=None):
-    """How this machine reaches one GitHub host: {gh, ssh}, each a status with the login it authenticates as."""
-    return {'gh': github_gh(host), 'ssh': github_ssh(host, user, port)}
+def host_access(host, user='git', port=None, ssh_host=None):
+    """How this machine reaches one GitHub host: {gh, ssh}, each a status with the login it authenticates as.
+
+    SSH is checked at the endpoint the repository named: the ssh host (an alias, when that is what was written), the
+    user and the port. A port or alias other than git@host on port 22 is recorded as ssh_target so a later refresh
+    probes the same endpoint."""
+    ssh_host = ssh_host or host
+    entry = {'gh': github_gh(host), 'ssh': github_ssh(ssh_host, user, port)}
+    if not (user == 'git' and port is None and ssh_host == host):
+        entry['ssh_target'] = {'user': user, 'port': port, 'host': ssh_host}
+    return entry
+
+
+def ssh_rank(host, ssh):
+    """How specific an SSH endpoint is. A port or an alias outranks a plain hostname probe."""
+    if not isinstance(ssh, dict):
+        return 0
+    rank = 0
+    if ssh.get('port'):
+        rank += 4
+    if ssh.get('user') not in (None, 'git'):
+        rank += 1
+    if ssh.get('host') and ssh.get('host') != host:
+        rank += 2
+    return rank
+
+
+def iter_targets(hosts):
+    """host -> ssh endpoint (or None) from a mix of hostnames and {host, ssh} targets, keeping the most specific."""
+    grouped = {}
+    for item in hosts or ():
+        if isinstance(item, str):
+            host, ssh = item, None
+        elif isinstance(item, dict):
+            host = item.get('host')
+            ssh = item.get('ssh') if isinstance(item.get('ssh'), dict) else None
+        else:
+            continue
+        if not isinstance(host, str) or not host:
+            continue
+        if host not in grouped or ssh_rank(host, ssh) > ssh_rank(host, grouped[host]):
+            grouped[host] = ssh
+    return grouped
 
 
 def tool_report(hosts=()):
@@ -353,7 +394,11 @@ def tool_report(hosts=()):
         'status': 'missing', 'detail': 'Install the GitHub CLI (https://cli.github.com); pull requests and branch rules are read through it.'}
     tools['ssh'] = {'status': 'ok'} if shutil.which('ssh') else {'status': 'missing', 'detail': 'Optional. Without ssh, clone over HTTPS.'}
     tools['github_host'] = github_host()
-    tools['hosts'] = {host: host_access(host) for host in sorted(set(hosts))}
+    grouped = iter_targets(hosts)
+    tools['hosts'] = {}
+    for host in sorted(grouped):
+        ssh = grouped[host] or {}
+        tools['hosts'][host] = host_access(host, ssh.get('user') or 'git', ssh.get('port'), ssh.get('host') or host)
     try:
         import jsonschema  # noqa: F401  (the report renderer validates with it)
         tools['jsonschema'] = {'status': 'ok'}
@@ -485,11 +530,32 @@ def describe_source(text):
     return described
 
 
-def git(*args, timeout=30):
+def https_credential_args(location):
+    """Git `-c` arguments that offer gh's token to one HTTPS host, or [] when that does not apply.
+
+    `credential.helper=` drops helpers that would answer for every host. The helper that remains is
+    `gh auth git-credential` bound to this URL's host, and to its port when that is not 443, so a token gh holds
+    (including GH_TOKEN) authenticates this call and is not offered to any other host. Nothing is written into Git's
+    config. SSH URLs and local paths get no helper."""
+    parts = urlsplit(location or '')
+    if (parts.scheme or '').lower() != 'https' or not parts.hostname:
+        return []
+    gh = shutil.which('gh')
+    if not gh:
+        return []
+    host = parts.hostname.lower()
+    if parts.port and parts.port != 443:
+        host = f'{host}:{parts.port}'
+    helper = f'!{shlex.quote(gh)} auth git-credential'
+    return ['-c', 'credential.helper=', '-c', f'credential.https://{host}.helper={helper}']
+
+
+def git(*args, timeout=30, credential_for=None):
     """(ok, stdout, last stderr line) without ever prompting for a password or a host key."""
+    prefix = https_credential_args(credential_for) if credential_for else []
     environment = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_SSH_COMMAND': 'ssh -o BatchMode=yes -o ConnectTimeout=10'}
     try:
-        result = subprocess.run(['git', *args], capture_output=True, text=True, timeout=timeout, env=environment, stdin=subprocess.DEVNULL)
+        result = subprocess.run(['git', *prefix, *args], capture_output=True, text=True, timeout=timeout, env=environment, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return False, '', 'timed out'
     lines = result.stderr.strip().splitlines()
@@ -498,7 +564,7 @@ def git(*args, timeout=30):
 
 def remote_head(location):
     """Whether git can clone from location, and the branch its HEAD names."""
-    ok, out, error = git('ls-remote', '--symref', location, 'HEAD')
+    ok, out, error = git('ls-remote', '--symref', location, 'HEAD', credential_for=location)
     branch = re.search(r'^ref: refs/heads/(\S+)\s+HEAD$', out, re.M) if ok else None
     return ok, branch[1] if branch else None, error
 
@@ -536,27 +602,48 @@ def inspect_source(described, ssh_works):
     raise ValueError(f'{described["source"]}: git cannot reach {described["name"]} ({"; ".join(errors)})')
 
 
+def ssh_endpoint(described):
+    """The SSH user, port and host a described repository is reached by. Defaults are git, port 22 and its GitHub host."""
+    ssh = (described or {}).get('ssh') or {}
+    host = (described or {}).get('host')
+    return {'user': ssh.get('user') or 'git', 'port': ssh.get('port'), 'host': ssh.get('host') or host}
+
+
+def probe_matches(entry, described):
+    """Whether entry was probed at described's SSH endpoint. A generic probe is only the default endpoint."""
+    wanted = ssh_endpoint(described)
+    recorded = (entry or {}).get('ssh_target')
+    if not recorded:
+        return wanted['user'] == 'git' and wanted['port'] is None and wanted['host'] == (described or {}).get('host')
+    return (recorded.get('user') or 'git', recorded.get('port'), recorded.get('host')) == (
+        wanted['user'], wanted['port'], wanted['host'])
+
+
 def resolve_sources(texts, tools):
     """Parse and check each source; runs git, gh and ssh, so callers keep the session unlocked meanwhile.
 
     Every repository is a GitHub repository, taken only when gh or ssh is signed in to its host; a local checkout
     is taken as its GitHub origin, read in place. A host the tool report does not
-    know yet is checked here, and what was found travels with the repository as its `access`."""
+    know yet is checked here, and what was found travels with the repository as its `access`.
+
+    Returns (resolved, problems, fresh). fresh maps a host checked during this call to its access entry, including a
+    failed sign-in, so the caller can keep that result even when nothing is queued. A saved probe is trusted only
+    when it used this source's SSH user, alias and port; otherwise the endpoint is checked here."""
     tools = tools or {}
-    resolved, problems, checked = [], [], {}
+    resolved, problems, fresh, cache = [], [], {}, {}
 
     def signed_in_for(described):
         """The access entry for the repository's GitHub host, or a ValueError saying how to sign in there."""
         host = described['host']
-        # A host the report already covers is taken as reported; the page's own recheck is what looks again.
-        # Only a host named for the first time is checked here.
+        wanted = ssh_endpoint(described)
         entry = access_entry(tools, host)
-        if not entry:
-            ssh = described.get('ssh') or {}
-            entry = checked.get(host)
+        # A generic probe (hostname, port 22) does not answer for an origin on another port or alias.
+        if not entry or not probe_matches(entry, described):
+            key = (host, wanted['user'], wanted['port'], wanted['host'])
+            entry = cache.get(key)
             if entry is None:
-                entry = checked[host] = {'gh': github_gh(host),
-                                         'ssh': github_ssh(ssh.get('host') or host, ssh.get('user') or 'git', ssh.get('port'))}
+                entry = cache[key] = host_access(host, wanted['user'], wanted['port'], wanted['host'])
+                fresh[host] = entry
         found = access({'hosts': {host: entry}}, host)
         if not found['ok']:
             raise ValueError(f'{described["source"]}: ' + ' '.join([found['message'].replace(' this page checks again by itself.', ''), *found['fix']]))
@@ -586,7 +673,7 @@ def resolve_sources(texts, tools):
             resolved.append(repository)
         except ValueError as error:
             problems.append(str(error))
-    return resolved, problems
+    return resolved, problems, fresh
 
 
 def new_session(paths, team_name, invocation_prefix, tools=None):
@@ -717,7 +804,13 @@ class Session:
                           'revision': None, 'started_at': None, 'finished_at': None}
             if described.get('access') and described.get('host'):
                 # What was learned about the repository's GitHub host is kept with the tools, so the page shows who signs in there.
-                self.state['tools'].setdefault('hosts', {})[described['host']] = described['access']
+                # The SSH endpoint stays with it, so a refresh probes the same user, alias and port.
+                entry = described['access']
+                ssh = described.get('ssh')
+                if isinstance(ssh, dict):
+                    entry = {**entry, 'ssh_target': {'user': ssh.get('user') or 'git', 'port': ssh.get('port'),
+                                                     'host': ssh.get('host') or described['host']}}
+                self.state['tools'].setdefault('hosts', {})[described['host']] = entry
             self.state['repositories'].append(repository)
             known[described['key']] = repository
             added.append(identifier)
@@ -726,12 +819,26 @@ class Session:
             self.state['phase'] = 'onboarding'
         return added
 
+    def remember_hosts(self, checked):
+        """Keep the first access result learned for a host, including a sign-in that failed and queued nothing.
+
+        A host already recorded is left as it was: the first result is what the page rechecks. A later repository
+        that does queue overwrites it from add()."""
+        if not isinstance(checked, dict):
+            return
+        hosts = self.state.setdefault('tools', {}).setdefault('hosts', {})
+        for host, entry in checked.items():
+            if isinstance(host, str) and host and host not in hosts and isinstance(entry, dict):
+                hosts[host] = json.loads(json.dumps(entry))
+
     def command(self, message):
         kind = message.get('type')
         state = self.state
         problem = None
         if kind == 'add':
-            # The handler resolved the sources with git before taking the lock; see Handler.page_command.
+            # The handler resolved the sources with git before taking the lock; see Handler.resolve_page_sources.
+            # A failed sign-in still leaves the host here, so the page shows the gate and can check it again.
+            self.remember_hosts(message.get('checked'))
             added = self.add(message['resolved'], 'page')
             # What could be queued is kept and shown; the rest is reported after saving.
             problem = '; '.join(message['problems']) or (None if added else 'Already in this session.')
@@ -1025,11 +1132,21 @@ class Hub:
         def work():
             try:
                 sessions = list(self.sessions.values())
-                hosts = set((self.tools or {}).get('hosts') or {})
+                targets = []
+
+                def take(host, ssh):
+                    if not host:
+                        return
+                    targets.append({'host': host, 'ssh': ssh} if isinstance(ssh, dict) else host)
+
+                for host, entry in ((self.tools or {}).get('hosts') or {}).items():
+                    take(host, entry.get('ssh_target') if isinstance(entry, dict) else None)
                 for session in sessions:
-                    hosts |= {r['host'] for r in session.state['repositories'] if r.get('host')}
-                    hosts |= set((session.state['tools'] or {}).get('hosts') or {})
-                tools = tool_report(hosts)
+                    for repository in session.state.get('repositories') or []:
+                        take(repository.get('host'), repository.get('ssh'))
+                    for host, entry in ((session.state.get('tools') or {}).get('hosts') or {}).items():
+                        take(host, entry.get('ssh_target') if isinstance(entry, dict) else None)
+                tools = tool_report(targets)
                 self.tools = tools
                 for session in sessions:
                     with session.cond:
@@ -1463,12 +1580,14 @@ class Handler(BaseHTTPRequestHandler):
                 session = hub.session(slug, name=str(body['team']).strip(), create=True)
                 sources = [str(s) for s in body.get('sources', [])]
                 # Nothing is queued without a way into GitHub; the team and its page exist so the maintainer sees why.
-                resolved, problems = resolve_sources(sources, tools if tools else json.loads(json.dumps(session.state['tools'])))
+                resolved, problems, fresh = resolve_sources(sources, tools if tools else json.loads(json.dumps(session.state['tools'])))
                 with session.cond:
                     if body.get('invocation_prefix') in ('slash', 'dollar'):
                         session.state['invocation_prefix'] = body['invocation_prefix']
                     if tools:
                         session.state['tools'] = json.loads(json.dumps(tools))
+                    # A host checked here and not already in the report is kept, including when sign-in failed.
+                    session.remember_hosts(fresh)
                     added = session.add(resolved, 'command-line')
                     session.save()
                     return self.reply(200, {'team': slug, 'added': added, 'problems': problems, 'session': session.public()})
@@ -1533,11 +1652,11 @@ class Handler(BaseHTTPRequestHandler):
             raise Conflict('add needs a list of repositories')
         with session.cond:
             tools = json.loads(json.dumps(session.state['tools']))
-        resolved, problems = resolve_sources([s for s in sources if s.strip()], tools)
+        resolved, problems, fresh = resolve_sources([s for s in sources if s.strip()], tools)
         if not access(tools)['ok']:
             # The answer may have changed since the last look: the next state the page gets is a fresh one.
             self.hub.recheck(older_than=5)
-        return {'type': 'add', 'resolved': resolved, 'problems': problems}
+        return {'type': 'add', 'resolved': resolved, 'problems': problems, 'checked': fresh}
 
     def websocket(self, team, session):
         origin = self.headers.get('Origin', '')
@@ -1790,21 +1909,59 @@ def research(paths, run_id, command):
 EXIT_NO_ACCESS = 3
 
 
-def source_host(text):
-    """The GitHub host a source names, or None: a local checkout names its origin's. Reads no network."""
+def source_target(text):
+    """{host, ssh?} a source names, or None. A local checkout contributes its origin's SSH user, alias and port.
+
+    Reads no network. The hostname alone is not enough: an origin on a non-default SSH port has to be checked there."""
     try:
         described = describe_source(text)
         if described['kind'] == 'path':
             ok, origin, _ = git('-C', described['path'], 'remote', 'get-url', 'origin', timeout=10)
-            described = describe_source(origin) if ok and origin else {}
+            if not (ok and origin):
+                return None
+            described = describe_source(origin)
+        if described.get('kind') != 'url' or not described.get('host'):
+            return None
     except ValueError:
         return None  # reported with the other problems once the server looks at it
-    return described.get('host')
+    target = {'host': described['host']}
+    if described.get('ssh'):
+        target['ssh'] = described['ssh']
+    return target
+
+
+def resume_targets(paths, team_name):
+    """Hosts already saved for the team, with the SSH endpoint a checkout or a failed sign-in recorded.
+
+    A start with no new sources refreshes these instead of replacing the report with an empty one."""
+    if not team_name:
+        return []
+    try:
+        slug = team_slug(team_name)
+    except ValueError:
+        return []
+    state = read_json(paths.team(slug).session) or {}
+    targets = []
+    for repository in state.get('repositories') or []:
+        if isinstance(repository, dict) and repository.get('host'):
+            target = {'host': repository['host']}
+            if isinstance(repository.get('ssh'), dict):
+                target['ssh'] = repository['ssh']
+            targets.append(target)
+    for host, entry in ((state.get('tools') or {}).get('hosts') or {}).items():
+        target = {'host': host}
+        if isinstance(entry, dict) and isinstance(entry.get('ssh_target'), dict):
+            target['ssh'] = entry['ssh_target']
+        targets.append(target)
+    return targets
 
 
 def command_start(paths, args):
-    hosts = {source_host(source) for source in args.sources}
-    tools = tool_report(hosts - {None})
+    targets = [target for target in (source_target(source) for source in args.sources) if target]
+    if not args.sources:
+        # Resume: re-check the hosts the saved repositories and the saved report already name.
+        targets = resume_targets(paths, args.team)
+    tools = tool_report(targets)
     for name in TOOL_NAMES:
         tool = tools[name]
         who = f'as {tool["login"]}' if tool.get('login') else ''
@@ -1852,9 +2009,14 @@ def command_start(paths, args):
     if through:
         # gh is signed in but cannot reach GitHub here: say how the analysis reads the API instead.
         summary['github_api'] = through[0]['note']
+    # The session's access, after the saved hosts were refreshed, is what wait will honor.
+    reported = gate
+    live = result.get('session') if isinstance(result.get('session'), dict) else None
+    if isinstance((live or {}).get('access'), dict) and 'ok' in live['access']:
+        reported = live['access']
     print(json.dumps({**summary, 'tools': {name: tools[name]['status'] for name in TOOL_NAMES},
-                      'access': {k: gate[k] for k in ('ok', 'host', 'via', 'message', 'fix')}}, indent=2))
-    if not gate['ok']:
+                      'access': {k: reported[k] for k in ('ok', 'host', 'via', 'message', 'fix')}}, indent=2))
+    if not reported['ok']:
         return EXIT_NO_ACCESS
     return 1 if result.get('problems') and not result.get('added') and args.sources else 0
 

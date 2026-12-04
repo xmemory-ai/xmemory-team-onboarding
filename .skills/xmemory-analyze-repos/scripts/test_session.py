@@ -471,6 +471,67 @@ time.sleep(60)
         with urllib.request.urlopen(started['url']) as response:
             self.assertIn('id="team-name"', response.read().decode())
         self.assertEqual(json.loads(self.run_session('wait', '--timeout', '1', team=None)), {'type': 'idle', 'team': None})
+
+    def test_a_source_free_restart_refreshes_saved_hosts_and_keeps_the_queue(self):
+        started = json.loads(self.run_session('start', '--no-open', self.repository))
+        self.assertTrue(started['access']['ok'])
+        self.assertEqual(started['repositories'][0]['status'], 'queued')
+        resumed = json.loads(self.run_session('start', '--no-open'))
+        self.assertTrue(resumed['access']['ok'])
+        self.assertEqual(resumed['access']['host'], 'github.com')
+        self.assertIn('gh', resumed['access']['via'])
+        saved = json.loads(self.team.session.read_text())
+        self.assertEqual(saved['tools']['hosts']['github.com']['gh']['status'], 'authenticated')
+        self.assertEqual(saved['repositories'][0]['status'], 'queued')
+        self.assertEqual(json.loads(self.run_session('wait', '--timeout', '5'))['type'], 'analyze')
+
+    def test_a_signed_out_submission_keeps_the_host_so_the_page_can_recheck(self):
+        started = json.loads(self.run_session('start', '--no-open'))
+        self.assertTrue(started['access']['ok'])
+        self.assertIsNone(started['access']['host'])
+        self.github_signin.unlink()
+        info = json.loads(self.paths.server.read_text())
+        page = Page(info['port'], info['token'])
+        page.socket.settimeout(15)
+        try:
+            page.send({'type': 'add', 'sources': [self.repository]})
+            found_state = found_error = None
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and (found_state is None or found_error is None):
+                _fin, opcode, payload = session.read_frame(page.stream, require_mask=False)
+                if opcode != 1:
+                    continue
+                message = json.loads(payload)
+                if message['type'] == 'error':
+                    found_error = message
+                elif message['type'] == 'state' and not message['state']['access']['ok']:
+                    hosts = (message['state'].get('tools') or {}).get('hosts') or {}
+                    if hosts.get('github.com') and message['state']['repositories'] == []:
+                        found_state = message['state']
+            self.assertIsNotNone(found_error)
+            self.assertIn('Neither gh nor ssh', found_error['message'])
+            self.assertEqual(found_state['repositories'], [])
+            self.assertEqual(found_state['tools']['hosts']['github.com']['gh']['status'], 'unauthenticated')
+            self.assertFalse(found_state['access']['ok'])
+            self.github_signin.touch()
+            opened = None
+            deadline = time.monotonic() + 10
+            page.send({'type': 'access-check'})
+            while time.monotonic() < deadline and opened is None:
+                _fin, opcode, payload = session.read_frame(page.stream, require_mask=False)
+                if opcode != 1:
+                    continue
+                message = json.loads(payload)
+                if message.get('type') == 'state' and message['state']['access']['ok'] and not message['state']['access']['checking']:
+                    opened = message['state']
+                elif time.monotonic() + 8 < deadline and message.get('type') == 'state' and not message['state']['access']['checking']:
+                    page.send({'type': 'access-check'})
+            self.assertIsNotNone(opened)
+            page.send({'type': 'add', 'sources': [self.repository]})
+            queued = page.state_where(lambda state: len(state['repositories']) == 1)
+            self.assertEqual(queued['repositories'][0]['status'], 'queued')
+        finally:
+            page.close()
         refused = subprocess.run([sys.executable, SCRIPT, '--workspace', self.workspace, 'start', '--no-open', self.repository],
                                  capture_output=True, text=True)
         self.assertEqual(refused.returncode, 2)
@@ -621,7 +682,7 @@ class AccessTest(unittest.TestCase):
         refused = {'github_host': 'github.com', 'hosts': {'github.com': {'gh': {'status': 'unauthenticated', 'detail': 'Run `gh auth login`'},
                    'ssh': {'status': 'missing', 'detail': 'ssh is not installed'}}}}
         self.assertFalse(session.access(refused)['ok'])
-        resolved, problems = session.resolve_sources(['org/repo', 'https://github.example.test/org/repo'], refused)
+        resolved, problems, _fresh = session.resolve_sources(['org/repo', 'https://github.example.test/org/repo'], refused)
         self.assertEqual(resolved, [])
         self.assertIn('gh auth login', problems[0])
         with tempfile.TemporaryDirectory() as directory:
@@ -644,7 +705,7 @@ class AccessTest(unittest.TestCase):
         original_head = session.remote_head
         session.remote_head = lambda location: (True, 'main', '')
         try:
-            resolved, problems = session.resolve_sources(['https://github.example.test/org/repo'], self.TOOLS)
+            resolved, problems, _fresh = session.resolve_sources(['https://github.example.test/org/repo'], self.TOOLS)
         finally:
             session.github_gh, session.github_ssh, session.remote_head = *original, original_head
         self.assertEqual(problems, [])
@@ -678,7 +739,7 @@ class AccessTest(unittest.TestCase):
         signed = {'github_host': 'github.com', 'hosts': {'github.com': {'gh': {'status': 'authenticated', 'login': 'ada'}, 'ssh': {'status': 'unauthenticated'}}}}
         with tempfile.TemporaryDirectory() as directory:
             checkout = make_repository(Path(directory) / 'checkout', github='acme/product').resolve()
-            resolved, problems = session.resolve_sources([str(checkout)], signed)
+            resolved, problems, _fresh = session.resolve_sources([str(checkout)], signed)
             self.assertEqual(problems, [])
             found = resolved[0]
             self.assertEqual((found['kind'], found['path'], found['clone_url'], found['default_branch']), ('path', str(checkout), str(checkout), 'main'))
@@ -692,10 +753,94 @@ class AccessTest(unittest.TestCase):
             elsewhere = make_repository(Path(directory) / 'elsewhere').resolve()
             subprocess.run(['git', '-C', str(elsewhere), 'remote', 'add', 'origin', str(local)], check=True)
             for wrong, reason in ((local, 'it has no origin'), (elsewhere, 'is not a GitHub repository')):
-                resolved, problems = session.resolve_sources([str(wrong)], signed)
+                resolved, problems, _fresh = session.resolve_sources([str(wrong)], signed)
                 self.assertEqual(resolved, [])
                 self.assertIn(reason, problems[0])
                 self.assertIn('pull requests and reviews', problems[0])
+
+    def test_a_checkout_on_a_custom_ssh_port_is_queued_from_that_endpoint(self):
+        calls = []
+
+        def gh(host):
+            calls.append(('gh', host))
+            return {'status': 'unauthenticated', 'detail': 'no gh'}
+
+        def ssh(host, user='git', port=None):
+            calls.append(('ssh', host, user, port))
+            if (host, port) == ('ghe.example.test', 2222):
+                return {'status': 'authenticated', 'login': 'ada'}
+            return {'status': 'unauthenticated', 'detail': 'port 22'}
+
+        original = session.github_gh, session.github_ssh
+        session.github_gh, session.github_ssh = gh, ssh
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                checkout = make_repository(Path(directory) / 'checkout').resolve()
+                run = lambda *args: subprocess.run(['git', '-C', str(checkout), *args], check=True, capture_output=True)
+                run('remote', 'add', 'origin', 'ssh://git@ghe.example.test:2222/org/repo.git')
+                run('update-ref', 'refs/remotes/origin/main', 'HEAD')
+                run('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+                target = session.source_target(str(checkout))
+                self.assertEqual(target['ssh'], {'user': 'git', 'port': 2222, 'host': 'ghe.example.test'})
+                calls.clear()
+                tools = session.tool_report([target])
+                self.assertIn(('ssh', 'ghe.example.test', 'git', 2222), calls)
+                self.assertEqual(tools['hosts']['ghe.example.test']['ssh']['status'], 'authenticated')
+                generic = {'github_host': 'github.com', 'hosts': {'ghe.example.test': {
+                    'gh': {'status': 'unauthenticated', 'detail': 'no gh'},
+                    'ssh': {'status': 'unauthenticated', 'detail': 'port 22'}}}}
+                calls.clear()
+                resolved, problems, fresh = session.resolve_sources([str(checkout)], generic)
+                self.assertEqual(problems, [])
+                self.assertEqual(resolved[0]['name'], 'org/repo')
+                self.assertIn(('ssh', 'ghe.example.test', 'git', 2222), calls)
+                self.assertEqual(fresh['ghe.example.test']['ssh_target']['port'], 2222)
+                calls.clear()
+                resolved, problems, fresh = session.resolve_sources([str(checkout)], tools)
+                self.assertEqual(problems, [])
+                self.assertEqual(resolved[0]['host'], 'ghe.example.test')
+                self.assertEqual(calls, [])
+                self.assertEqual(fresh, {})
+        finally:
+            session.github_gh, session.github_ssh = original
+
+    def test_a_refresh_probes_the_saved_ssh_endpoint(self):
+        calls = []
+
+        def gh(host):
+            calls.append(('gh', host))
+            return {'status': 'unauthenticated', 'detail': 'no gh'}
+
+        def ssh(host, user='git', port=None):
+            calls.append(('ssh', host, user, port))
+            if port == 2222:
+                return {'status': 'authenticated', 'login': 'ada'}
+            return {'status': 'unauthenticated', 'detail': 'port 22'}
+
+        original = session.github_gh, session.github_ssh
+        session.github_gh, session.github_ssh = gh, ssh
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                hub = session.Hub(session.Paths(directory))
+                team = hub.session('team', 'Team', create=True)
+                with team.cond:
+                    team.add([{'key': 'ghe.example.test/org/repo', 'name': 'org/repo', 'host': 'ghe.example.test',
+                               'ssh': {'user': 'git', 'port': 2222, 'host': 'ghe.example.test'},
+                               'access': {'gh': {'status': 'unauthenticated'}, 'ssh': {'status': 'authenticated', 'login': 'ada'}}}], 'page')
+                    team.save()
+                self.assertEqual(team.state['tools']['hosts']['ghe.example.test']['ssh_target']['port'], 2222)
+                calls.clear()
+                self.assertTrue(hub.recheck())
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and hub.checking:
+                    time.sleep(0.02)
+                self.assertFalse(hub.checking)
+                self.assertIn(('ssh', 'ghe.example.test', 'git', 2222), calls)
+                with team.cond:
+                    self.assertEqual(team.state['tools']['hosts']['ghe.example.test']['ssh']['status'], 'authenticated')
+                    self.assertTrue(team.access()['ok'])
+        finally:
+            session.github_gh, session.github_ssh = original
 
     def test_a_task_stays_held_through_daylight_saving(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -733,6 +878,76 @@ class GhBehindASandbox(unittest.TestCase):
         self.assertEqual(found['status'], 'unauthenticated')
         self.assertIn('cannot verify TLS', found['detail'])
         self.assertIn('timed out', found['detail'])
+
+
+class GitCredentialHelperTest(unittest.TestCase):
+    def test_https_calls_offer_gh_only_to_that_host(self):
+        directory = tempfile.TemporaryDirectory()
+        record = Path(directory.name) / 'record'
+        gh = Path(directory.name) / 'gh'
+        gh.write_text('#!/bin/sh\n'
+                      'if [ "$1" = auth ] && [ "$2" = git-credential ]; then\n'
+                      f'  printf CALLED\\\\n >> "{record}"\n'
+                      f'  cat >> "{record}"\n'
+                      f'  printf \\\\n---\\\\n >> "{record}"\n'
+                      '  echo username=x-access-token\n'
+                      '  echo password=from-gh\n'
+                      '  exit 0\n'
+                      'fi\n'
+                      'exit 1\n')
+        gh.chmod(0o755)
+        saved = os.environ['PATH']
+        os.environ['PATH'] = str(directory.name) + os.pathsep + saved
+        try:
+            seen = []
+            real = session.subprocess.run
+
+            def run(command, **kwargs):
+                seen.append(list(command))
+
+                class Result:
+                    returncode = 0
+                    stdout = 'ref: refs/heads/main\tHEAD\n'
+                    stderr = ''
+
+                return Result()
+
+            session.subprocess.run = run
+            try:
+                ok, branch, _error = session.remote_head('https://allowed.example/org/repo.git')
+                self.assertTrue(ok)
+                self.assertEqual(branch, 'main')
+                session.remote_head('ssh://git@allowed.example/org/repo.git')
+            finally:
+                session.subprocess.run = real
+            https = ' '.join(seen[0])
+            self.assertIn('credential.helper=', seen[0])
+            self.assertIn('credential.https://allowed.example.helper=', https)
+            self.assertIn('auth git-credential', https)
+            self.assertNotIn('credential.helper=!', https)
+            self.assertNotIn('credential.', ' '.join(seen[1]))
+
+            def fill(url, host):
+                record.write_text('')
+                result = subprocess.run(['git', *session.https_credential_args(url), 'credential', 'fill'],
+                                        input=f'protocol=https\nhost={host}\n\n', text=True, capture_output=True,
+                                        env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
+                return result, record.read_text()
+
+            allowed, seen_host = fill('https://allowed.example/org/repo.git', 'allowed.example')
+            self.assertIn('password=from-gh', allowed.stdout)
+            self.assertIn('host=allowed.example', seen_host)
+            refused, seen_host = fill('https://allowed.example/org/repo.git', 'evil.example')
+            self.assertNotIn('from-gh', refused.stdout)
+            self.assertNotIn('CALLED', seen_host)
+            port_args = ' '.join(session.https_credential_args('https://allowed.example:8443/org/repo.git'))
+            self.assertIn('credential.https://allowed.example:8443.helper=', port_args)
+            self.assertNotIn('credential.https://allowed.example.helper=', port_args)
+            self.assertEqual(session.https_credential_args('git@github.com:org/repo.git'), [])
+            self.assertEqual(session.https_credential_args('/tmp/checkout'), [])
+        finally:
+            os.environ['PATH'] = saved
+            directory.cleanup()
 
 
 if __name__ == '__main__':

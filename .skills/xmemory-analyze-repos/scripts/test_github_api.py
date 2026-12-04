@@ -69,6 +69,8 @@ class GithubApiTest(unittest.TestCase):
         self.assertEqual(github_api.api_base('github.com'), 'https://api.github.com')
         self.assertEqual(github_api.api_base('ghe.example.test'), 'https://ghe.example.test/api/v3')
         self.assertEqual(github_api.graphql_url('ghe.example.test'), 'https://ghe.example.test/api/graphql')
+        self.assertEqual(github_api.api_base('Octocorp.ghe.com'), 'https://api.octocorp.ghe.com')
+        self.assertEqual(github_api.graphql_url('octocorp.ghe.com'), 'https://api.octocorp.ghe.com/graphql')
 
     def test_paginate_follows_next_and_joins_the_pages(self):
         pulls = github_api.get(self.github.base, 'repos/o/r/pulls', 'secret', paginate=True)
@@ -82,6 +84,34 @@ class GithubApiTest(unittest.TestCase):
             github_api.get(self.github.base, 'repos/o/missing', 'secret')
         self.assertIn('HTTP 404', str(raised.exception))
         self.assertNotIn('secret', str(raised.exception))
+
+    def test_an_echoed_token_is_redacted_from_the_error(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                echoed = self.headers.get('Authorization') or ''
+                body = json.dumps({'message': f'echo {echoed} and ghp_exampletoken'}).encode()
+                self.send_response(500)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(github_api.ApiError) as raised:
+                github_api.get(base, 'user', 'secret-value')
+        finally:
+            server.shutdown()
+            server.server_close()
+        message = str(raised.exception)
+        self.assertIn('HTTP 500', message)
+        self.assertNotIn('secret-value', message)
+        self.assertNotIn('ghp_exampletoken', message)
+        self.assertIn('[redacted]', message)
 
     def test_fields_are_typed_as_gh_types_them(self):
         self.assertEqual(github_api.fields(['query=q', 'n=5'], ['first=5', 'draft=false', 'after=null', 'owner=ada']),
@@ -108,6 +138,12 @@ class GithubApiTest(unittest.TestCase):
             with redirect_stderr(errors):
                 self.assertEqual(github_api.main(['repos/o/missing']), 1)
             self.assertIn('HTTP 404', errors.getvalue())
+            before = len(self.github.seen)
+            errors = io.StringIO()
+            with redirect_stderr(errors):
+                self.assertEqual(github_api.main(['--paginate', 'graphql', '-f', 'query=query { x }']), 1)
+            self.assertIn('REST Link headers', errors.getvalue())
+            self.assertEqual(len(self.github.seen), before)
         finally:
             github_api.api_base, github_api.graphql_url = saved[0], saved[1]
             if saved[2] is None:
@@ -127,9 +163,13 @@ class GithubApiTest(unittest.TestCase):
             self.assertEqual(github_api.token('ghe.example.test'), 'held-by-gh')
             os.environ['GH_ENTERPRISE_TOKEN'] = 'from-env'
             self.assertEqual(github_api.token('ghe.example.test'), 'from-env')
+            os.environ['GH_TOKEN'] = 'cloud-token'
+            self.assertEqual(github_api.token('octocorp.ghe.com'), 'cloud-token')
+            self.assertEqual(github_api.token('ghe.example.test'), 'from-env')
         finally:
             os.environ['PATH'] = path
             os.environ.pop('GH_ENTERPRISE_TOKEN', None)
+            os.environ.pop('GH_TOKEN', None)
             for key, value in saved.items():
                 if value is not None:
                     os.environ[key] = value

@@ -377,6 +377,22 @@ def iter_targets(hosts):
     return grouped
 
 
+GIT_MISSING_DETAIL = 'Install Git (https://git-scm.com/downloads); discovery reads history through it.'
+
+
+def checkout_without_git(sources):
+    """A local checkout was named, and Git is not installed, so reading its origin would crash instead of explaining."""
+    if shutil.which('git'):
+        return False
+    for source in sources or ():
+        try:
+            if describe_source(source).get('kind') == 'path':
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def tool_report(hosts=()):
     """What the analysis runs on. Git is required, and so is a way into each repository's GitHub host: gh or ssh.
 
@@ -386,8 +402,7 @@ def tool_report(hosts=()):
     tools = {'python': {'status': 'ok', 'version': platform.python_version()}}
     git = shutil.which('git')
     code, version = first_line([git, '--version']) if git else (None, '')
-    tools['git'] = {'status': 'ok', 'version': version} if code == 0 else {
-        'status': 'missing', 'detail': 'Install Git (https://git-scm.com/downloads); discovery reads history through it.'}
+    tools['git'] = {'status': 'ok', 'version': version} if code == 0 else {'status': 'missing', 'detail': GIT_MISSING_DETAIL}
     gh = shutil.which('gh')
     code, version = first_line([gh, '--version']) if gh else (None, '')
     tools['gh'] = {'status': 'ok', 'version': version} if code == 0 else {
@@ -1957,6 +1972,9 @@ def resume_targets(paths, team_name):
 
 
 def command_start(paths, args):
+    if checkout_without_git(args.sources):
+        print('Git is required and was not found. ' + GIT_MISSING_DETAIL, file=sys.stderr)
+        return 2
     targets = [target for target in (source_target(source) for source in args.sources) if target]
     if not args.sources:
         # Resume: re-check the hosts the saved repositories and the saved report already name.
@@ -1970,7 +1988,7 @@ def command_start(paths, args):
         print(f'{host}: ' + ', '.join(f'{name} {entry[name]["status"]}' + (f' as {entry[name]["login"]}' if entry[name].get('login') else '')
                                       for name in ('gh', 'ssh')), file=sys.stderr)
     if tools['git']['status'] != 'ok':
-        print('Git is required and was not found. ' + tools['git']['detail'], file=sys.stderr)
+        print('Git is required and was not found. ' + GIT_MISSING_DETAIL, file=sys.stderr)
         return 2
     if args.sources and not args.team:
         print('Repositories belong to a team: pass --team NAME with them, or start without them and pick the team on the page.', file=sys.stderr)

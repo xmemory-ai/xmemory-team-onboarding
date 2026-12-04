@@ -11,10 +11,13 @@ delivers only the first 16 KiB of an answer (`IncompleteRead`), which a page of 
   github_api.py [--hostname HOST] [--paginate] PATH               GET a REST path, as `gh api PATH`
   github_api.py [--hostname HOST] graphql -f query=... [-F n=1]   a GraphQL query, as `gh api graphql`
 
-It prints the JSON answer; with --paginate, the pages of a list are joined into one list. -f sends a string, -F a
-number, true, false or null when it reads as one, else a string, as gh does. The bearer token is sent only to the
-configured API origin (scheme, host and port). A redirect, a pagination link or an absolute path on any other origin
-goes out with no credential. The token is never printed. Standard library only.
+It prints the JSON answer; with --paginate, the pages of a REST list are joined into one list. --paginate is refused
+for graphql, which pages with its own cursor. -f sends a string, -F a number, true, false or null when it reads as
+one, else a string, as gh does. The bearer token is sent only to the configured API origin (scheme, host and port).
+A redirect, a pagination link or an absolute path on any other origin goes out with no credential. github.com and a
+*.ghe.com tenant (Enterprise Cloud) use GH_TOKEN; their APIs are api.github.com and https://api.<host>. Any other
+host is Enterprise Server, https://<host>/api/v3, with GH_ENTERPRISE_TOKEN. An error names the HTTP status and
+redacts a token the body echoes. The token is never printed. Standard library only.
 """
 import argparse
 import http.client
@@ -31,18 +34,44 @@ from urllib.parse import urljoin, urlsplit
 DEFAULT_HOST = 'github.com'
 
 
+def _hostname(host):
+    return (host or '').strip().lower()
+
+
+def ghe_cloud(host):
+    """A GitHub Enterprise Cloud data-residency tenant, such as octocorp.ghe.com."""
+    return _hostname(host).endswith('.ghe.com')
+
+
 def api_base(host):
-    """Where the REST API of a GitHub host lives: api.github.com, or /api/v3 on a GitHub Enterprise Server."""
-    return 'https://api.github.com' if host == DEFAULT_HOST else f'https://{host}/api/v3'
+    """Where the REST API of a GitHub host lives.
+
+    github.com is api.github.com. A *.ghe.com tenant is Enterprise Cloud, at api.<host>. Anything else is Enterprise
+    Server, at https://<host>/api/v3."""
+    host = _hostname(host)
+    if host == DEFAULT_HOST:
+        return 'https://api.github.com'
+    if ghe_cloud(host):
+        return f'https://api.{host}'
+    return f'https://{host}/api/v3'
 
 
 def graphql_url(host):
-    return 'https://api.github.com/graphql' if host == DEFAULT_HOST else f'https://{host}/api/graphql'
+    host = _hostname(host)
+    if host == DEFAULT_HOST:
+        return 'https://api.github.com/graphql'
+    if ghe_cloud(host):
+        return f'https://api.{host}/graphql'
+    return f'https://{host}/api/graphql'
 
 
 def token(host):
-    """The token gh would send to host: its environment variables first, as gh reads them, then `gh auth token`."""
-    names = ('GH_TOKEN', 'GITHUB_TOKEN') if host == DEFAULT_HOST else ('GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
+    """The token gh would send to host: its environment variables first, as gh reads them, then `gh auth token`.
+
+    github.com and *.ghe.com take GH_TOKEN, then GITHUB_TOKEN. Enterprise Server takes GH_ENTERPRISE_TOKEN, then
+    GITHUB_ENTERPRISE_TOKEN."""
+    names = ('GH_TOKEN', 'GITHUB_TOKEN') if _hostname(host) == DEFAULT_HOST or ghe_cloud(host) else (
+        'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN')
     for name in names:
         if (os.environ.get(name) or '').strip():
             return os.environ[name].strip()
@@ -91,6 +120,16 @@ OPENER = urllib.request.build_opener(_KeepAliveHTTPSHandler, _RedirectsVisible)
 
 class ApiError(Exception):
     """GitHub answered with an error, or could not be reached; the message never carries the token."""
+
+
+def redact(text, secret=None):
+    """Drop a bearer token, and GitHub token shapes, from text an upstream body might echo."""
+    if not text:
+        return ''
+    if secret:
+        text = text.replace(secret, '[redacted]')
+    text = re.sub(r'(?i)bearer\s+\S+', 'Bearer [redacted]', text)
+    return re.sub(r'\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)[A-Za-z0-9_]+\b', '[redacted]', text)
 
 
 def origin_of(url):
@@ -145,10 +184,11 @@ def request(url, secret, body=None, origin=None):
         try:
             response = OPENER.open(urllib.request.Request(current, data=data, headers=headers), timeout=60)
         except urllib.error.HTTPError as error:
-            detail = error.read().decode('utf-8', 'replace')[:500]
-            raise ApiError(f'HTTP {error.code} from {current.split("?")[0]}: {detail or error.reason}') from None
+            detail = redact(error.read().decode('utf-8', 'replace')[:500], secret)
+            reason = redact(str(error.reason or ''), secret)
+            raise ApiError(f'HTTP {error.code} from {current.split("?")[0]}: {detail or reason}') from None
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
-            raise ApiError(f'{current.split("?")[0]}: {error}') from None
+            raise ApiError(redact(f'{current.split("?")[0]}: {error}', secret)) from None
         code = response.code or 0
         if 300 <= code < 400:
             location = response.headers.get('Location')
@@ -239,7 +279,7 @@ def login(host):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--hostname', default=os.environ.get('GH_HOST') or DEFAULT_HOST, help='GitHub host (default $GH_HOST, else github.com)')
-    parser.add_argument('--paginate', action='store_true', help='Follow rel="next" links and join the pages')
+    parser.add_argument('--paginate', action='store_true', help='Follow REST rel="next" links and join the pages')
     parser.add_argument('-f', '--raw-field', action='append', default=[], metavar='NAME=VALUE', help='GraphQL variable or query, as a string')
     parser.add_argument('-F', '--field', action='append', default=[], metavar='NAME=VALUE', help='GraphQL variable, typed as gh types it')
     parser.add_argument('path', help='A REST path such as repos/OWNER/REPO/pulls, or graphql')
@@ -250,6 +290,8 @@ def main(argv=None):
         return 4
     try:
         if args.path == 'graphql':
+            if args.paginate:
+                raise ApiError('--paginate follows REST Link headers. A GraphQL query pages with its own cursor, so pass that in the query.')
             variables = fields(args.raw_field, args.field)
             query = variables.pop('query', None)
             if not query:

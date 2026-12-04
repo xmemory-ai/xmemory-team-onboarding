@@ -136,6 +136,73 @@ class GithubApiTest(unittest.TestCase):
             directory.cleanup()
 
 
+class OriginTest(unittest.TestCase):
+    def test_the_origin_is_scheme_host_and_a_non_default_port(self):
+        self.assertEqual(github_api.origin_of('https://api.github.com/user'), 'https://api.github.com')
+        self.assertEqual(github_api.origin_of('https://API.GITHUB.COM:443/x'), 'https://api.github.com')
+        self.assertEqual(github_api.origin_of('https://ghe.example.test:8443/api/v3'), 'https://ghe.example.test:8443')
+        self.assertNotEqual(github_api.origin_of('https://api.github.com.evil.test/user'), 'https://api.github.com')
+        self.assertNotEqual(github_api.origin_of('http://api.github.com/user'), 'https://api.github.com')
+        self.assertIsNone(github_api.origin_of('git@github.com:org/repo.git'))
+
+    def test_the_bearer_token_is_not_sent_outside_the_configured_origin(self):
+        """A redirect, a pagination link and an absolute path on another origin carry no credential."""
+        origin_seen, outsider_seen = [], []
+        holder = {}
+
+        def handler(seen, redirects):
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    seen.append((self.path, self.headers.get('Authorization')))
+                    if redirects and self.path == '/user':
+                        return self._answer(302, {}, location=holder['outsider'] + '/stolen')
+                    if redirects and self.path == '/repos/o/r/pulls':
+                        return self._answer(200, [{'number': 1}], link=f'<{holder["outsider"]}/page2>; rel="next"')
+                    if redirects and self.path == '/same':
+                        return self._answer(302, {}, location='/land')
+                    if self.path == '/land':
+                        return self._answer(200, {'ok': True})
+                    return self._answer(200, [9])
+
+                def _answer(self, status, document, location=None, link=None):
+                    body = json.dumps(document).encode()
+                    self.send_response(status)
+                    if location:
+                        self.send_header('Location', location)
+                    if link:
+                        self.send_header('Link', link)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *_):
+                    pass
+
+            return Handler
+
+        outsider = ThreadingHTTPServer(('127.0.0.1', 0), handler(outsider_seen, False))
+        holder['outsider'] = f'http://127.0.0.1:{outsider.server_address[1]}'
+        origin = ThreadingHTTPServer(('127.0.0.1', 0), handler(origin_seen, True))
+        origin_base = f'http://127.0.0.1:{origin.server_address[1]}'
+        threading.Thread(target=outsider.serve_forever, daemon=True).start()
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(github_api.get(origin_base, 'same', 'secret'), {'ok': True})
+            self.assertEqual(github_api.get(origin_base, 'user', 'secret'), [9])
+            self.assertEqual(github_api.get(origin_base, 'repos/o/r/pulls', 'secret', paginate=True), [{'number': 1}, 9])
+            self.assertEqual(github_api.get(origin_base, holder['outsider'] + '/direct', 'secret'), [9])
+            self.assertEqual({auth for path, auth in origin_seen if path in ('/same', '/land', '/user', '/repos/o/r/pulls')}, {'Bearer secret'})
+            self.assertTrue(outsider_seen)
+            self.assertTrue(all(auth is None for _, auth in outsider_seen), outsider_seen)
+            self.assertFalse(any('secret' in (auth or '') for _, auth in outsider_seen))
+        finally:
+            outsider.shutdown()
+            origin.shutdown()
+            outsider.server_close()
+            origin.server_close()
+
+
 class KeepAliveTest(unittest.TestCase):
     def test_https_requests_leave_the_close_out(self):
         import urllib.error

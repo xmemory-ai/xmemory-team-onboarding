@@ -12,8 +12,9 @@ delivers only the first 16 KiB of an answer (`IncompleteRead`), which a page of 
   github_api.py [--hostname HOST] graphql -f query=... [-F n=1]   a GraphQL query, as `gh api graphql`
 
 It prints the JSON answer; with --paginate, the pages of a list are joined into one list. -f sends a string, -F a
-number, true, false or null when it reads as one, else a string, as gh does. The token goes to the host's API only and
-is never printed. Standard library only.
+number, true, false or null when it reads as one, else a string, as gh does. The bearer token is sent only to the
+configured API origin (scheme, host and port). A redirect, a pagination link or an absolute path on any other origin
+goes out with no credential. The token is never printed. Standard library only.
 """
 import argparse
 import http.client
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from urllib.parse import urljoin, urlsplit
 
 DEFAULT_HOST = 'github.com'
 
@@ -68,30 +70,110 @@ class _KeepAliveHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_KeepAliveHTTPSConnection, req, context=self._context)
 
 
+class _RedirectsVisible(urllib.request.HTTPErrorProcessor):
+    """Leave 3xx responses to request(), which checks the origin again before the next hop.
+
+    https_response is assigned on this class: the base class binds that name to its own http_response, so overriding
+    only http_response would still follow HTTPS redirects with the header copied onto them."""
+
+    def http_response(self, request, response):
+        code = response.code or 0
+        if 300 <= code < 400:
+            return response
+        return super().http_response(request, response)
+
+    https_response = http_response
+
+
 # Proxies and TLS verification stay urllib's defaults; plain http (a test's loopback) never crosses such a proxy.
-OPENER = urllib.request.build_opener(_KeepAliveHTTPSHandler)
+OPENER = urllib.request.build_opener(_KeepAliveHTTPSHandler, _RedirectsVisible)
 
 
 class ApiError(Exception):
     """GitHub answered with an error, or could not be reached; the message never carries the token."""
 
 
-def request(url, secret, body=None):
-    """(document, Link header) of one request; a body makes it a POST."""
-    headers = {'Authorization': f'Bearer {secret}', 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
-               'User-Agent': 'xmemory-analyze-repos'}
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode()
-        headers['Content-Type'] = 'application/json'
+def origin_of(url):
+    """The http(s) origin of url, `scheme://host` with a non-default port kept, or None.
+
+    The host is urlsplit's hostname, so a lookalike such as api.github.com.evil.test does not match api.github.com,
+    and a different scheme or port is a different origin."""
+    parts = urlsplit(url or '')
+    scheme = (parts.scheme or '').lower()
+    if scheme not in ('http', 'https') or not parts.hostname:
+        return None
+    host = parts.hostname.lower()
+    if ':' in host:  # an IPv6 hostname, written without the brackets urlsplit removes
+        host = f'[{host}]'
     try:
-        with OPENER.open(urllib.request.Request(url, data=data, headers=headers), timeout=60) as response:
-            return json.loads(response.read().decode('utf-8') or 'null'), response.headers.get('Link') or ''
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode('utf-8', 'replace')[:500]
-        raise ApiError(f'HTTP {error.code} from {url.split("?")[0]}: {detail or error.reason}') from None
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
-        raise ApiError(f'{url.split("?")[0]}: {error}') from None
+        port = parts.port
+    except ValueError:
+        return None
+    if port and port != (443 if scheme == 'https' else 80):
+        return f'{scheme}://{host}:{port}'
+    return f'{scheme}://{host}'
+
+
+def _authorized(url, secret, origin):
+    """The bearer header when url is the configured origin, else none. Never derived from the URL itself."""
+    if secret and origin and origin_of(url) == origin:
+        return f'Bearer {secret}'
+    return None
+
+
+def request(url, secret, body=None, origin=None):
+    """(document, Link header) of one request; a body makes it a POST.
+
+    `origin` is the API origin the token is bound to (from api_base or graphql_url, not from this URL). Every hop is
+    checked again: a redirect onto any other origin is followed with no Authorization header."""
+    if not origin:
+        raise ApiError(f'{str(url).split("?")[0]}: no API origin to bind the token to')
+    current, payload = url, body
+    for _hop in range(10):
+        parts = urlsplit(current)
+        if (parts.scheme or '').lower() not in ('http', 'https'):
+            raise ApiError(f'{current.split("?")[0]}: unsupported URL')
+        headers = {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+                   'User-Agent': 'xmemory-analyze-repos'}
+        data = None
+        if payload is not None:
+            data = json.dumps(payload).encode()
+            headers['Content-Type'] = 'application/json'
+        authorization = _authorized(current, secret, origin)
+        if authorization:
+            headers['Authorization'] = authorization
+        try:
+            response = OPENER.open(urllib.request.Request(current, data=data, headers=headers), timeout=60)
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode('utf-8', 'replace')[:500]
+            raise ApiError(f'HTTP {error.code} from {current.split("?")[0]}: {detail or error.reason}') from None
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
+            raise ApiError(f'{current.split("?")[0]}: {error}') from None
+        code = response.code or 0
+        if 300 <= code < 400:
+            location = response.headers.get('Location')
+            try:
+                response.read()
+            finally:
+                response.close()
+            if not location:
+                raise ApiError(f'{current.split("?")[0]}: redirect with no Location')
+            nxt = urljoin(current, location)
+            # 301/302/303 become GET. A 307/308 keeps the body only while it stays on the configured origin.
+            if code in (301, 302, 303) or origin_of(nxt) != origin:
+                payload = None
+            current = nxt
+            continue
+        try:
+            raw = response.read().decode('utf-8') or 'null'
+            link = response.headers.get('Link') or ''
+        finally:
+            response.close()
+        try:
+            return json.loads(raw), link
+        except ValueError as error:
+            raise ApiError(f'{current.split("?")[0]}: {error}') from None
+    raise ApiError(f'{url.split("?")[0]}: too many redirects')
 
 
 def next_link(header):
@@ -101,14 +183,20 @@ def next_link(header):
 
 
 def get(base, path, secret, paginate=False):
-    """GET path under base; with paginate, follow rel="next" and join pages that are lists."""
-    url = path if path.startswith('https://') else base.rstrip('/') + '/' + path.lstrip('/')
-    document, link = request(url, secret)
+    """GET path under base; with paginate, follow rel="next" and join pages that are lists.
+
+    The token stays bound to base's origin. An absolute path or a next link on any other origin is requested with no
+    credential."""
+    origin = origin_of(base)
+    if not origin:
+        raise ApiError(f'{base}: not an HTTP API origin')
+    url = path if path.startswith(('https://', 'http://')) else base.rstrip('/') + '/' + path.lstrip('/')
+    document, link = request(url, secret, origin=origin)
     if not paginate:
         return document
     pages = [document]
     while next_link(link):
-        document, link = request(next_link(link), secret)
+        document, link = request(next_link(link), secret, origin=origin)
         pages.append(document)
     if all(isinstance(page, list) for page in pages):
         return [item for page in pages for item in page]
@@ -166,7 +254,8 @@ def main(argv=None):
             query = variables.pop('query', None)
             if not query:
                 raise ApiError('graphql needs -f query=...')
-            document, _ = request(graphql_url(args.hostname), secret, {'query': query, 'variables': variables})
+            graphql = graphql_url(args.hostname)
+            document, _ = request(graphql, secret, {'query': query, 'variables': variables}, origin=origin_of(graphql))
         else:
             if args.raw_field or args.field:
                 raise ApiError('fields are for graphql only: this sends GETs, which carry their parameters in the path')

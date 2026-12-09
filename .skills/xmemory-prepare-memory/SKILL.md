@@ -118,19 +118,23 @@ Run every step through the shipped `scripts/instance.py` from the workspace root
    creating an instance refuses a schema with an object that has no key. Since xmemcli 1.9.3 a text field may carry a
    `merge` (`rules` and a required `max_length`) so a later write merges into the stored value instead of replacing it;
    use it only where an entry is meant to accumulate (a running rationale, say). Its shape is documented in xmemcli's
-   capabilities reference, not in `--help`; `xmd validate` is what accepts or refuses it. Then
-   `instance.py validate "$RUN_DIR"`: it snapshots the attempt under `schema-iterations/NN.yml` and keeps the server's
-   answer. Read the error, fix only what it names, and validate again until it passes. Validation can pass an object
-   with no `primary_key`, which instance creation then refuses, so before leaving this step check that every object,
-   child rows included, names its key. Validation is the server's, so it needs the key from step 1.
+   capabilities reference ("New in 1.9.3" on [its PyPI page](https://pypi.org/project/xmemcli/)), not in `--help`;
+   `xmd validate` is what accepts or refuses it. Then `instance.py validate "$RUN_DIR"`: it snapshots the attempt under
+   `schema-iterations/NN.yml` and keeps the server's answer. Read the error, fix only what it names, and validate again
+   until it passes. Validation can pass an object with no `primary_key`, which instance creation then refuses, so before
+   leaving this step check that every object, child rows included, names its key. Validation is the server's, so it
+   needs the key from step 1.
 3. **Write the seed.** Generate one JSON array of structured mutations in the shape `uvx xmemcli@latest write --help`
    documents (`object_mutation` creates keyed by primary key with the other fields as values, `relation_mutation`
    creates naming every role by key) from the kept proposals, the decisions, the evidence and the alias terms, into
-   `RUN_DIR/mutations.json`. Each object create states every key field and every required field that has no default: a
-   write holding a record that leaves one out is refused whole and stores nothing, and its error names each such create
-   to fix. Each relation create names every role by its complete key: one that leaves a key field out fails the whole
-   write too, and its error names each such relation. `instance.py batch "$RUN_DIR" "$RUN_DIR/mutations.json"` splits it
-   into `seed/NN-objects.json` and `seed/NN-relations.json`, objects before relations, at most 50 mutations a write.
+   `RUN_DIR/mutations.json`. Each object create states every key field, and a usable value for each required field
+   unless its declared default gives one (a null, or a blank that is not one of the field's allowed values, is no value,
+   whether the create gives it or the schema declares it as the default): a write holding a create that misses one is
+   refused whole and stores nothing, and its error names each such create to fix. Each relation create names every role
+   by its complete key: one that leaves a key field out fails the whole write too, and its error names each such
+   relation. An origin running an older server may still accept a keyless type when the instance is created, and queue
+   such a write rather than refuse it. `instance.py batch "$RUN_DIR" "$RUN_DIR/mutations.json"` splits it into
+   `seed/NN-objects.json` and `seed/NN-relations.json`, objects before relations, at most 50 mutations a write.
    `instance.py seed "$RUN_DIR" --role trial --dry-run` lists the writes without sending.
 4. **Test on a trial instance.** `instance.py create "$RUN_DIR" --role trial --name "<team_name> memory"` creates `<name> (trial <run>)` from the validated schema; `instance.py seed "$RUN_DIR" --role trial` sends every batch, one `uvx xmemcli@latest write --mutations-file` each, stopping at the first refusal and resuming there on the next run, and keeping the advisory notes each write's `changes` carries (`unbound_records`, `skipped_candidates`, `unmatched_deletes`, `merge_contradictions`, `orphaned_records`): a record listed as not stored counts against the trial, which is not tested until a seed lands whole; `instance.py probe "$RUN_DIR" --role trial "<question>" ...` reads back with two or three questions from the evaluation cases whose answers the seed holds. A refused write or a wrong answer means the schema or the seed does not fit the knowledge: fix the schema (validate again) or the mutations (batch again), then `create --role trial --replace`, which deletes this run's trial and starts a fresh one, and test again. xmemcli deletes an instance only for a person at a terminal who types yes, so when `--replace` or `delete-trial` exits 5 it has printed the `instance delete` command: give it to the user to run in their own terminal (never pipe or script the yes), wait, and run the same `instance.py` command again; it finds the instance gone and records that. Iterate until every batch lands and the probes answer from the seed. Record each round.
 5. **Create and seed the team's instance.** `instance.py create "$RUN_DIR" --role final --name "<team_name> memory"` (the same name) refuses until the trial took this exact schema and seed and answered a probe. Then `seed --role final` and `probe --role final` as above. The final instance is never replaced: rerunning `create` reports the existing one. Once it is seeded and answered, `instance.py delete-trial "$RUN_DIR"` removes the trial instance this run created (and nothing else), through the user at a terminal as above.
